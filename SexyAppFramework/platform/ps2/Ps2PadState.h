@@ -46,8 +46,8 @@ void ps2PadConsumeEdges(int port = 0);
 
 // Board mode: true while gameplay input is live (board on screen, unpaused,
 // no dialogs). Set each game update by Lawn/Ps2BoardControls.cpp. While on,
-// Input.cpp hands the D-Pad, Triangle, L1/R1 over to the board controls and
-// remaps Start to Escape (pause menu).
+// Input.cpp keeps only the stick, Cross, Square and Select, and leaves every
+// other button to the board controls.
 bool ps2GetPadBoardMode();
 void ps2SetPadBoardMode(bool theActive);
 

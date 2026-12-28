@@ -192,7 +192,7 @@ static void SendKeyTransitions(SexyAppBase* app, unsigned short pressed, unsigne
 {
 	// key = mapping in menus/dialogs; boardKey = mapping while board mode is
 	// on (gameplay). KEYCODE_UNKNOWN = the button is not a key there — on the
-	// board, D-Pad/Triangle/L1/R1 are consumed from the pad snapshot by
+	// board, those buttons are consumed from the pad snapshot by
 	// Lawn/Ps2BoardControls.cpp instead.
 	struct Mapping { unsigned short button; KeyCode key; KeyCode boardKey; };
 	static const Mapping kMappings[] = {
@@ -200,12 +200,9 @@ static void SendKeyTransitions(SexyAppBase* app, unsigned short pressed, unsigne
 		{ PS2_PAD_DOWN, KEYCODE_DOWN, KEYCODE_UNKNOWN },
 		{ PS2_PAD_LEFT, KEYCODE_LEFT, KEYCODE_UNKNOWN },
 		{ PS2_PAD_RIGHT, KEYCODE_RIGHT, KEYCODE_UNKNOWN },
-		// Circle stays Escape on the board on purpose: Board::KeyDown makes
-		// Escape "return what's in the cursor, else open the menu" — exactly
-		// the console-style cancel button.
-		{ PS2_PAD_CIRCLE, KEYCODE_ESCAPE, KEYCODE_ESCAPE },
+		{ PS2_PAD_CIRCLE, KEYCODE_ESCAPE, KEYCODE_UNKNOWN },
 		{ PS2_PAD_TRIANGLE, KEYCODE_ESCAPE, KEYCODE_UNKNOWN },
-		{ PS2_PAD_START, KEYCODE_RETURN, KEYCODE_ESCAPE },
+		{ PS2_PAD_START, KEYCODE_RETURN, KEYCODE_UNKNOWN },
 		{ PS2_PAD_SELECT, KEYCODE_TAB, KEYCODE_TAB }
 	};
 
@@ -278,6 +275,14 @@ void Ps2WarpCursorToGamePos(int theGameX, int theGameY)
 	SetCursorPos(app, aScreenX, aScreenY);
 }
 
+static void SendClickTransitions(SexyAppBase* app, unsigned int pressed, unsigned int released, unsigned int button, int click)
+{
+	if (pressed & button)
+		SendMouseButton(app, (int)sCursorX, (int)sCursorY, click, true);
+	if (released & button)
+		SendMouseButton(app, (int)sCursorX, (int)sCursorY, click, false);
+}
+
 static void ProcessPadInput(SexyAppBase* app, const padButtonStatus& pad)
 {
 	EnsureCursorInitialized();
@@ -336,14 +341,13 @@ static void ProcessPadInput(SexyAppBase* app, const padButtonStatus& pad)
 
 	MoveCursor(app, dx, dy);
 
-	if (pressed & PS2_PAD_CROSS)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, 1, true);
-	if (released & PS2_PAD_CROSS)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, 1, false);
+	SendClickTransitions(app, pressed, released, PS2_PAD_CROSS, 1);
+	// Square is the action button on the board and a right click elsewhere. A
+	// release goes out as the button that went down, even if the mode changed.
+	static int sSquareClick = -1;
 	if (pressed & PS2_PAD_SQUARE)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, -1, true);
-	if (released & PS2_PAD_SQUARE)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, -1, false);
+		sSquareClick = aBoardMode ? 1 : -1;
+	SendClickTransitions(app, pressed, released, PS2_PAD_SQUARE, sSquareClick);
 
 	SendKeyTransitions(app, pressed, released, aBoardMode);
 
@@ -368,14 +372,8 @@ static void ProcessMouseInput(SexyAppBase* app, const mouse_data& theMouse)
 	unsigned int released = sPrevMouseButtons & ~buttons;
 	sPrevMouseButtons = buttons;
 
-	if (pressed & PS2MOUSE_BTN1)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, 1, true);
-	if (released & PS2MOUSE_BTN1)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, 1, false);
-	if (pressed & PS2MOUSE_BTN2)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, -1, true);
-	if (released & PS2MOUSE_BTN2)
-		SendMouseButton(app, (int)sCursorX, (int)sCursorY, -1, false);
+	SendClickTransitions(app, pressed, released, PS2MOUSE_BTN1, 1);
+	SendClickTransitions(app, pressed, released, PS2MOUSE_BTN2, -1);
 }
 
 void SexyAppBase::InitInput()

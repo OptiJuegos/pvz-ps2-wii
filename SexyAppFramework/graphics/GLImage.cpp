@@ -135,13 +135,13 @@ void GLImage::BltF(Image* theImage, float theX, float theY, const Rect& theSrcRe
 {
 	theImage->mDrawn = true;
 
-	FRect aClipRect(theClipRect.mX,theClipRect.mY,theClipRect.mWidth,theClipRect.mHeight);
-	FRect aDestRect(theX,theY,theSrcRect.mWidth,theSrcRect.mHeight);
-
-	FRect anIntersect = aDestRect.Intersection(aClipRect);
-	if (anIntersect.mWidth!=aDestRect.mWidth || anIntersect.mHeight!=aDestRect.mHeight)
+	// In floats: FRect is made of doubles, which consoles emulate in software.
+	const float aRight = theX + theSrcRect.mWidth, aBottom = theY + theSrcRect.mHeight;
+	const float aClipLeft = theClipRect.mX, aClipTop = theClipRect.mY;
+	const float aClipRight = theClipRect.mX + theClipRect.mWidth, aClipBottom = theClipRect.mY + theClipRect.mHeight;
+	if (theX < aClipLeft || theY < aClipTop || aRight > aClipRight || aBottom > aClipBottom)
 	{
-		if (anIntersect.mWidth!=0 && anIntersect.mHeight!=0)
+		if (aRight > aClipLeft && theX < aClipRight && aBottom > aClipTop && theY < aClipBottom)
 			mGLInterface->BltClipF(theImage,theX,theY,theSrcRect,&theClipRect,theColor,theDrawMode);
 	}
 	else

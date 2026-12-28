@@ -1161,7 +1161,7 @@ int ColorComponentMultiply(int theColor1, int theColor2)
 //0x513050
 Color ColorsMultiply(const Color& theColor1, const Color& theColor2)
 {
-	if (theColor2 == Color::White)
+	if ((theColor2.mRed & theColor2.mGreen & theColor2.mBlue & theColor2.mAlpha) == 255) // white
 		return theColor1;
 
 	return Color(

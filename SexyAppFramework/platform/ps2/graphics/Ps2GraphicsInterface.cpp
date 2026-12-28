@@ -1393,10 +1393,11 @@ static void DrawPs2SoftwareCursor(float x, float y)
 	const uint32_t black = 0xFF000000;
 	const uint32_t white = 0xFFFFFFFF;
 	Ps2GsRendererSetBlendAdditive(false);
-	Ps2GsRendererDrawTriangle(x - 1.5f, y - 2.0f, black,
-		x - 1.5f, y + 18.0f, black, x + 13.0f, y + 12.5f, black);
-	Ps2GsRendererDrawTriangle(x, y, white, x, y + 14.0f, white,
-		x + 10.0f, y + 10.0f, white);
+	const float s = 1.6f; // size of the arrow; its tip stays on the hot spot
+	Ps2GsRendererDrawTriangle(x - 1.5f * s, y - 2.0f * s, black,
+		x - 1.5f * s, y + 18.0f * s, black, x + 13.0f * s, y + 12.5f * s, black);
+	Ps2GsRendererDrawTriangle(x, y, white, x, y + 14.0f * s, white,
+		x + 10.0f * s, y + 10.0f * s, white);
 }
 
 bool GLInterface::Redraw(Rect* theClipRect)

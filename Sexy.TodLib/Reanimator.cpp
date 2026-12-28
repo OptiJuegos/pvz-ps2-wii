@@ -850,7 +850,9 @@ void Reanimation::Update()
 		GetFrameTime(&aUpdateFrameTime);
 #endif
 
-	for (int aTrackIndex = 0; aTrackIndex < mDefinition->mTracks.count; aTrackIndex++)
+	const ReanimatorTrack* const aTrackDefs = mDefinition->mTracks.tracks;
+	const int aTrackCount = mDefinition->mTracks.count;
+	for (int aTrackIndex = 0; aTrackIndex < aTrackCount; aTrackIndex++)
 	{
 		ReanimatorTrackInstance* aTrack = &mTrackInstances[aTrackIndex];
 		if (aTrack->mBlendCounter > 0)
@@ -865,12 +867,12 @@ void Reanimation::Update()
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
 		// Checked for every track on every update: rule out most names ("anim_...",
 		// "Zombie_...") before calling strncasecmp.
-		const char* aTrackName = mDefinition->mTracks.tracks[aTrackIndex].mName;
+		const char* aTrackName = aTrackDefs[aTrackIndex].mName;
 		bool aIsAttacher = (aTrackName[0] | 0x20) == 'a' && (aTrackName[1] | 0x20) == 't' && strncasecmp(aTrackName, "attacher__", 10) == 0;
-		bool aNeedsTransform = aIsAttacher || aTrack->mAttachmentID != AttachmentID::ATTACHMENTID_NULL;
+		if (!aIsAttacher && aTrack->mAttachmentID == AttachmentID::ATTACHMENTID_NULL)
+			continue;
 		ReanimatorTransform aTransform;
-		if (aNeedsTransform)
-			GetCurrentTransformAtTime(aTrackIndex, &aTransform, &aUpdateFrameTime);
+		GetCurrentTransformAtTime(aTrackIndex, &aTransform, &aUpdateFrameTime);
 
 		if (aIsAttacher)
 			UpdateAttacherTrack(aTrackIndex, &aTransform);
@@ -994,6 +996,27 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 		theTransform->mFrame = aTransBefore.mFrame;
 }
 
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+// Both at once, for angles in degrees: folds to the nearest quarter turn and uses
+// short polynomials there. Off by less than 1e-6, several times faster than sinf
+// and cosf.
+static inline void SinCosDegrees(float theDegrees, float& theSin, float& theCos)
+{
+	int aQuarter = (int)(theDegrees * (1.0f / 90.0f) + (theDegrees < 0.0f ? -0.5f : 0.5f));
+	float x = (theDegrees - aQuarter * 90.0f) * 0.017453292f;
+	float x2 = x * x;
+	float aSin = x + x * x2 * (-1.6666655e-1f + x2 * (8.3321609e-3f + x2 * -1.9515296e-4f));
+	float aCos = 1.0f - 0.5f * x2 + x2 * x2 * (4.1666646e-2f + x2 * (-1.3887316e-3f + x2 * 2.4433157e-5f));
+	switch (aQuarter & 3)
+	{
+	case 0:		theSin = aSin;		theCos = aCos;		break;
+	case 1:		theSin = aCos;		theCos = -aSin;		break;
+	case 2:		theSin = -aSin;		theCos = -aCos;		break;
+	default:	theSin = -aCos;		theCos = aSin;		break;
+	}
+}
+#endif
+
 //0x4720F0
 void Reanimation::MatrixFromTransform(const ReanimatorTransform& theTransform, SexyMatrix3& theMatrix)
 {
@@ -1007,9 +1030,8 @@ void Reanimation::MatrixFromTransform(const ReanimatorTransform& theTransform, S
 	}
 	else if (theTransform.mSkewX == theTransform.mSkewY)
 	{
-		float aSkew = -DEG_TO_RAD(theTransform.mSkewX);
-		float aSin = sinf(aSkew);
-		float aCos = cosf(aSkew);
+		float aSin, aCos;
+		SinCosDegrees(-theTransform.mSkewX, aSin, aCos);
 		theMatrix.m00 = aCos * theTransform.mScaleX;
 		theMatrix.m10 = -aSin * theTransform.mScaleX;
 		theMatrix.m01 = aSin * theTransform.mScaleY;
@@ -1017,12 +1039,9 @@ void Reanimation::MatrixFromTransform(const ReanimatorTransform& theTransform, S
 	}
 	else
 	{
-		float aSkewX = -DEG_TO_RAD(theTransform.mSkewX);
-		float aSkewY = -DEG_TO_RAD(theTransform.mSkewY);
-		float aSinX = sinf(aSkewX);
-		float aCosX = cosf(aSkewX);
-		float aSinY = sinf(aSkewY);
-		float aCosY = cosf(aSkewY);
+		float aSinX, aCosX, aSinY, aCosY;
+		SinCosDegrees(-theTransform.mSkewX, aSinX, aCosX);
+		SinCosDegrees(-theTransform.mSkewY, aSinY, aCosY);
 		theMatrix.m00 = aCosX * theTransform.mScaleX;
 		theMatrix.m10 = -aSinX * theTransform.mScaleX;
 		theMatrix.m01 = aSinY * theTransform.mScaleY;
@@ -1089,6 +1108,12 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, int theRenderGroup, 
 #endif
 {
 	(void)theRenderGroup;
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+	// Most tracks of an animation are blank at any given time, and a blank frame
+	// draws nothing however it is blended.
+	if (theFrameTime != nullptr && mDefinition->mTracks.tracks[theTrackIndex].mTransforms.IsBlank(theFrameTime->mAnimFrameBeforeInt))
+		return false;
+#endif
 	ReanimatorTransform aTransform;
 	ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[theTrackIndex];  // 目标轨道的指针
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)

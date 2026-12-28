@@ -259,8 +259,23 @@ void Ps2GsRendererDrawTriVertices(Ps2GsTexture* texture, const Sexy::TriVertex v
 		const int batch = 1 + Ps2GsCommandBufferExtend(triangleCount - 1);
 		const Sexy::TriVertex* vertex = vertices[0];
 		const Sexy::TriVertex* const end = vertex + batch * 3;
-		for (; vertex != end; ++vertex, registers += 3)
+		for (int corner = 0; vertex != end; ++vertex, registers += 3, corner = corner == 5 ? 0 : corner + 1)
 		{
+			// Quads arrive as two triangles, the second starting with two corners of
+			// the first: 0 1 2, 2 1 3.
+			if (corner == 3 || corner == 4)
+			{
+				const int back = corner == 3 ? 1 : 3;
+				const Sexy::TriVertex& same = vertex[-back];
+				if (vertex->x == same.x && vertex->y == same.y && vertex->u == same.u &&
+					vertex->v == same.v && vertex->color == same.color)
+				{
+					registers[0] = registers[-3 * back];
+					registers[1] = registers[-3 * back + 1];
+					registers[2] = registers[-3 * back + 2];
+					continue;
+				}
+			}
 			int x = (int)((vertex->x + offsetX) * toX) + originX;
 			int y = (int)((vertex->y + offsetY) * toY) + originY;
 			int u = (int)(vertex->u * toU);
