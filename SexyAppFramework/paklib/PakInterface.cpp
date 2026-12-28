@@ -41,7 +41,14 @@ static FILE* WiiGetSharedPakHandle(PakCollection* theCollection, const char* the
 	static std::map<PakCollection*, FILE*> sPakHandles;
 	FILE*& aFP = sPakHandles[theCollection];
 	if (aFP == NULL)
+	{
 		aFP = fcaseopen(thePath, "rb");
+		// newlib only reads straight into the caller's memory on an unbuffered
+		// stream; otherwise a big fread is chopped into stdio-buffer-sized device
+		// requests (1KB on PS2). Every read on this handle is already a block.
+		if (aFP != NULL)
+			setvbuf(aFP, NULL, _IONBF, 0);
+	}
 	return aFP;
 }
 #endif
@@ -109,7 +116,14 @@ static FILE* Ps2GetSharedPakHandle(PakCollection* theCollection, const char* the
 	PlatformIoLockAcquire();
 	FILE*& aFP = sPakHandles[theCollection];
 	if (aFP == NULL)
+	{
 		aFP = fcaseopen(thePath, "rb");
+		// newlib only reads straight into the caller's memory on an unbuffered
+		// stream; otherwise a big fread is chopped into stdio-buffer-sized device
+		// requests (1KB on PS2). Every read on this handle is already a block.
+		if (aFP != NULL)
+			setvbuf(aFP, NULL, _IONBF, 0);
+	}
 	FILE* aResult = aFP;
 	PlatformIoLockRelease();
 	return aResult;
@@ -195,6 +209,8 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 	// FOpen() can open a private file handle for concurrent-safe reads.
 	FILE* f = fcaseopen(theFileName.c_str(), "rb");
 	if (!f) return false;
+	// The directory is thousands of tiny reads; newlib would default to 1KB requests.
+	setvbuf(f, NULL, _IOFBF, 32 * 1024);
 
 	// Helper: read + XOR-decrypt a block from the file.
 	auto xread = [f](void* dst, size_t sz) -> bool {

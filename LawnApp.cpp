@@ -417,9 +417,10 @@ static void LawnPurgeUnusedReanimationAssets(LawnApp* theApp)
 }
 
 // Lightweight in-level collector. It deliberately keeps Image objects and
-// live textures that are still referenced. ReanimatorFreeUnusedDefinitions
-// releases orphan source textures, while lazy CPU-side image bits are cheap
-// and transparently reloadable.
+// live textures that are still referenced. Goes from cheapest to costliest to
+// undo and stops once pressure is gone: decoded bits, then textures nobody has
+// drawn lately, and only then definitions, which are the preloaded enemies that
+// have not spawned yet and stall the game when they must be loaded again.
 void LawnApp::PurgeRuntimeAssets()
 {
 #ifdef WII_PLATFORM
@@ -427,7 +428,7 @@ void LawnApp::PurgeRuntimeAssets()
 	const size_t aLargestBefore = ConsoleGraphicsLargestFreeBytes();
 #endif
 
-	LawnPurgeUnusedReanimationAssets(this);
+	PurgeLazyImageBits(true);
 
 #ifdef WII_PLATFORM
 	// Dead reanimation definitions release their atlases, but a long boss
@@ -437,6 +438,11 @@ void LawnApp::PurgeRuntimeAssets()
 	if (ConsoleGraphicsLargestFreeBytes() < (2u << 20))
 		aColdPurged = PurgeColdLazyTextures(500, 12, 4u << 20);
 	ConsoleGraphicsCompactFreeBlocks();
+	if (IsRuntimeMemoryUnderPressure())
+	{
+		LawnPurgeUnusedReanimationAssets(this);
+		ConsoleGraphicsCompactFreeBlocks();
+	}
 
 	const size_t aGraphicsAfter = ConsoleGraphicsUsedBytes();
 	const size_t aLargestAfter = ConsoleGraphicsLargestFreeBytes();
@@ -447,11 +453,9 @@ void LawnApp::PurgeRuntimeAssets()
 #elif defined(PS2_PLATFORM)
 	// Same LRU policy on PS2, with a smaller batch to avoid upload bursts.
 	PurgeColdLazyTextures(500, 8, 0);
+	if (IsRuntimeMemoryUnderPressure())
+		LawnPurgeUnusedReanimationAssets(this);
 #endif
-
-	// Pressure was already established; CPU-side bits are independently
-	// reloadable and can be reclaimed in the same maintenance pass.
-	PurgeLazyImageBits(true);
 }
 
 // In-level maintenance policy for low-memory consoles. Normal levels only
@@ -464,10 +468,17 @@ void LawnApp::UpdateRuntimeMemoryMaintenance(int theMainCounter)
 	if (theMainCounter <= 0 || (theMainCounter % aCheckInterval) != 0)
 		return;
 
-	if (!IsRuntimeMemoryUnderPressure())
+	// If a sweep leaves the heap under pressure, what remains is in use, and
+	// sweeping again right away only makes it reload. Real exhaustion meanwhile is
+	// still handled by the allocators' own purge-and-retry.
+	const int kFutileSweepBackoff = 3000;
+	static int sBackoffUntil = 0;
+	if (mUpdateCount < sBackoffUntil || !IsRuntimeMemoryUnderPressure())
 		return;
 
 	PurgeRuntimeAssets();
+	if (IsRuntimeMemoryUnderPressure())
+		sBackoffUntil = mUpdateCount + kFutileSweepBackoff;
 }
 
 // Full transition collector. This can be more aggressive because the heavy

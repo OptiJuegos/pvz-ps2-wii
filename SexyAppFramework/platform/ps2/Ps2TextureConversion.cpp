@@ -2,6 +2,7 @@
 
 #include "Ps2TextureConversion.h"
 
+#include <algorithm>
 #include <stdlib.h>
 #include <string.h>
 
@@ -186,25 +187,32 @@ int Ps2PalettizeT8Source(const void* pixels, unsigned int npx, Ps2SourcePixelFor
 
 	if (nPal > 256)
 	{
+		// Keep the 256 most used values, in one pass over the histogram. Scanning
+		// it once per palette entry took 0.2 s for every atlas.
 		nPal = 0;
-		for (int k = 0; k < 256; k++)
+		auto moreUsed = [](uint16_t a, uint16_t b)
 		{
-			uint32_t bestCount = 0;
-			int bestVal = -1;
-			for (int v = 0; v < 65536; v++)
+			return hist[a] != hist[b] ? hist[a] > hist[b] : a < b;
+		};
+		for (int v = 0; v < 65536; v++)
+		{
+			if (!hist[v])
+				continue;
+			if (nPal == 256)
 			{
-				if (hist[v] > bestCount)
-				{
-					bestCount = hist[v];
-					bestVal = v;
-				}
+				if (!moreUsed((uint16_t)v, palKey[0]))
+					continue;
+				std::pop_heap(palKey, palKey + nPal--, moreUsed);
 			}
-			if (bestVal < 0)
-				break;
-			hist[bestVal] = 0;
-			lut[bestVal] = (uint16_t)nPal;
-			palKey[nPal] = (uint16_t)bestVal;
-			paletteCT32[nPal++] = rep[bestVal];
+			palKey[nPal++] = (uint16_t)v;
+			std::push_heap(palKey, palKey + nPal, moreUsed);
+		}
+		std::sort_heap(palKey, palKey + nPal, moreUsed);
+		for (int k = 0; k < nPal; k++)
+		{
+			hist[palKey[k]] = 0;
+			lut[palKey[k]] = (uint16_t)k;
+			paletteCT32[k] = rep[palKey[k]];
 		}
 
 		for (int v = 0; v < 65536; v++)

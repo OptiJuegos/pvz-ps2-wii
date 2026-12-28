@@ -1505,6 +1505,16 @@ bool DefinitionCompileAndLoad(const SexyString& theXMLFilePath, DefMap* theDefMa
         PerfTimer aTimer;
         aTimer.Start();
         bool aResult = DefinitionCompileFile(theXMLFilePath, aCompiledFilePath, theDefMap, theDefinition);
+#ifdef WII_PLATFORM
+        // The compiled-file reader does this per track; the XML path has to wait
+        // until the unpacked tracks have been written to the cache.
+        if (aResult && theDefMap == &gReanimatorDefMap)
+        {
+            ReanimatorTrackArray& aTracks = ((ReanimatorDefinition*)theDefinition)->mTracks;
+            for (int i = 0; i < aTracks.count; i++)
+                ReanimatorFinishTrack(&aTracks.tracks[i]);
+        }
+#endif
         TodTrace(__S("compile %d ms:'%s'"), (int)aTimer.GetDuration(), aCompiledFilePath.c_str());
         TodHesitationTrace(__S("compiled %s"), aCompiledFilePath.c_str());
         return aResult;

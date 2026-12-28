@@ -536,7 +536,7 @@ void CreditScreen::PreLoadCredits()
         ReanimatorTrack* aTrack = &aMain2Def->mTracks.tracks[aTrackIndex];
         for (int aTransIndex = 0; aTransIndex < aTrack->mTransforms.count; aTransIndex++)
         {
-            ReanimatorTransform& aTrans = aTrack->mTransforms.mTransforms[aTransIndex];
+            ReanimatorRefs& aTrans = aTrack->mTransforms.RefsAt(aTransIndex);
             if (aTransIndex < 124 && (strcmp(aTrack->mName, "Words") == 0 || strcmp(aTrack->mName, "Words2") == 0))
             {
                 aTrans.mFont = FONT_BRIANNETOD32BLACK;
@@ -549,7 +549,7 @@ void CreditScreen::PreLoadCredits()
         ReanimatorTrack* aTrack = &aMain3Def->mTracks.tracks[aTrackIndex];
         for (int aTransIndex = 0; aTransIndex < aTrack->mTransforms.count; aTransIndex++)
         {
-            ReanimatorTransform& aTrans = aTrack->mTransforms.mTransforms[aTransIndex];
+            ReanimatorRefs& aTrans = aTrack->mTransforms.RefsAt(aTransIndex);
             if (aTransIndex < 124 && (strcmp(aTrack->mName, "Words") == 0 || strcmp(aTrack->mName, "Words2") == 0))
             {
                 aTrans.mFont = FONT_BRIANNETOD32BLACK;
@@ -562,7 +562,7 @@ void CreditScreen::PreLoadCredits()
         ReanimatorTrack* aTrack = &aUndeadDef->mTracks.tracks[aTrackIndex];
         for (int aTransIndex = 0; aTransIndex < aTrack->mTransforms.count; aTransIndex++)
         {
-            ReanimatorTransform& aTrans = aTrack->mTransforms.mTransforms[aTransIndex];
+            ReanimatorRefs& aTrans = aTrack->mTransforms.RefsAt(aTransIndex);
             if (aTrans.mFont)
             {
                 aTrans.mFont = FONT_BRIANNETOD32BLACK;

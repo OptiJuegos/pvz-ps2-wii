@@ -4,6 +4,7 @@
 
 #include "Definition.h"
 #include "DefinitionStreamReader.h"
+#include "Reanimator.h"
 #include "SexyAppBase.h"
 
 #include <limits.h>
@@ -87,6 +88,8 @@ bool DefinitionReadArray(DefinitionStreamReader& theReader,
             theDefMap->mDefSize * i);
         if (!DefinitionReadMap(theReader, theDefMap, aDefinition))
             return false;
+        if (theDefMap == &gReanimatorTrackDefMap)
+            ReanimatorFinishTrack((ReanimatorTrack*)aDefinition);
     }
     return true;
 }

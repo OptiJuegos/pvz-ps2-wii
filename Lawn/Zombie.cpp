@@ -6674,7 +6674,7 @@ void Zombie::UpdateAnimSpeed()
         else if (aBodyReanim->TrackExists("_ground"))
         {
             ReanimatorTrack* aTrack = &aBodyReanim->mDefinition->mTracks.tracks[aBodyReanim->FindTrackIndex("_ground")];
-            float aDistance = aTrack->mTransforms.mTransforms[aBodyReanim->mFrameStart + aBodyReanim->mFrameCount - 1].mTransX - aTrack->mTransforms.mTransforms[aBodyReanim->mFrameStart].mTransX;
+            float aDistance = aTrack->mTransforms[aBodyReanim->mFrameStart + aBodyReanim->mFrameCount - 1].mTransX - aTrack->mTransforms[aBodyReanim->mFrameStart].mTransX;
             if (aDistance >= 1e-6f)
             {
                 float aOneOverSpeed = aBodyReanim->mFrameCount / aDistance;
@@ -10647,6 +10647,10 @@ void Zombie::PreloadZombieResources(ZombieType theZombieType)
             const ZombieDefinition& aDef = GetZombieDefinition(gBossZombieList[i]);
             ReanimatorEnsureDefinitionLoaded(aDef.mReanimationType, true);
         }
+#ifdef LOW_MEMORY
+        ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_IMP, true);
+        ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_BUNGEE, true);
+#endif
     }
     else if (theZombieType == ZombieType::ZOMBIE_DANCER)
     {

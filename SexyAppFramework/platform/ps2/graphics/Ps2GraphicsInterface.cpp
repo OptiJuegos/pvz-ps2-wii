@@ -1509,6 +1509,11 @@ bool GLInterface::CreateImageTexture(MemoryImage *theImage)
 		return false;
 	}
 
+	// PurgeColdLazyTextures picks its victims by this; left at 0, every texture on
+	// screen looked cold and was thrown out and re-read on each memory sweep.
+	if (theImage->mApp != NULL)
+		theImage->mLastTextureUseCount = theImage->mApp->mUpdateCount;
+
 	bool wantPurge = false;
 
 	if(theImage->mD3DData==NULL)

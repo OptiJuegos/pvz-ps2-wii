@@ -25,6 +25,10 @@
 #include "../Sexy.TodLib/TodStringFile.h"
 #include "misc/PerfTimer.h"
 #include "widget/WidgetManager.h"
+#ifdef LOW_MEMORY
+#include "graphics/GLInterface.h"
+#include "graphics/ImageFont.h"
+#endif
 
 #ifdef PS2_PLATFORM
 // See Reanimator.cpp for the rationale: park the audio mixer around main-thread
@@ -379,6 +383,72 @@ void CutScene::PreloadSeedBankResources()
 	}
 }
 
+#ifdef LOW_MEMORY
+// Decodes and uploads the art of every definition the level has loaded, plus
+// particles, projectiles and message fonts. Lazy images otherwise do this on
+// their first draw, which stalls the game whenever something new appears. Stops
+// at the memory pressure line; whatever is left keeps loading on demand.
+void CutScene::PreloadLevelArt()
+{
+	auto aHasRoom = [this]()
+	{
+		if (!mApp->IsRuntimeMemoryUnderPressure())
+			return true;
+		mApp->PurgeLazyImageBits(true);
+		return !mApp->IsRuntimeMemoryUnderPressure();
+	};
+	auto aWarm = [this](Image* theImage)
+	{
+		// Bigger ones are screens and wipes that most levels never show.
+		if (theImage == nullptr || theImage->mWidth * theImage->mHeight > 60000)
+			return;
+		TodSandImageIfNeeded(theImage);
+		mApp->mGLInterface->CreateImageTexture((MemoryImage*)theImage);
+	};
+
+	for (unsigned int i = 0; i < gReanimatorDefCount; i++)
+	{
+		// Dave is on his way out by now, and the selector is not level art.
+		if (gReanimatorDefArray[i].mTracks.tracks == nullptr || i == ReanimationType::REANIM_CRAZY_DAVE ||
+			i == ReanimationType::REANIM_SELECTOR_SCREEN)
+			continue;
+		if (!aHasRoom())
+			return;
+		ReanimationPreload((ReanimationType)i);
+		ReanimationPreloadLooseImages((ReanimationType)i);
+	}
+
+	Image* const aImages[] = {
+		IMAGE_PROJECTILEPEA, IMAGE_PROJECTILESNOWPEA, IMAGE_PROJECTILECACTUS, IMAGE_PROJECTILE_STAR,
+		IMAGE_PEA_SHADOWS, IMAGE_PLANTSHADOW, IMAGE_PLANTSHADOW2,
+		IMAGE_FLAGMETER, IMAGE_FLAGMETERPARTS, IMAGE_FLAGMETERLEVELPROGRESS
+	};
+	for (Image* aImage : aImages)
+		aWarm(aImage);
+
+	for (int i = 0; i < gParticleDefCount; i++)
+	{
+		if (!aHasRoom())
+			return;
+		for (int j = 0; j < gParticleDefArray[i].mEmitterDefCount; j++)
+			aWarm(gParticleDefArray[i].mEmitterDefs[j].mImage);
+	}
+
+	for (_Font* aFont : { FONT_HOUSEOFTERROR28, FONT_HOUSEOFTERROR16, FONT_DWARVENTODCRAFT18GREENINSET })
+	{
+		ImageFont* aImageFont = (ImageFont*)aFont;
+		aImageFont->Prepare();
+		for (ActiveFontLayer& aLayer : aImageFont->mActiveLayerList)
+		{
+			if (!aHasRoom())
+				return;
+			TodSandImageIfNeeded(aLayer.mScaledImage);
+			mApp->mGLInterface->CreateImageTexture((MemoryImage*)aLayer.mScaledImage);
+		}
+	}
+}
+#endif
+
 //0x439640
 // GOTY @Patoke: 0x43C840
 void CutScene::PreloadResources()
@@ -431,6 +501,30 @@ void CutScene::PreloadResources()
 			Plant::PreloadPlantResources(aSeedType);
 		}
 	}
+#endif
+
+	if (mApp->IsFinalBossLevel())
+	{
+		// The boss and everything it summons bypass mZombiesInWave.
+		Zombie::PreloadZombieResources(ZombieType::ZOMBIE_BOSS);
+	}
+
+#ifdef LOW_MEMORY
+	if (mBoard->HasConveyorBeltSeedBank())
+	{
+		// The conveyor hands these out one by one; the seed bank above only knows
+		// the packets already on it.
+		TodWeightedArray aSeeds[Challenge::MAX_CONVEYOR_SEEDS];
+		int aSeedCount = mBoard->mChallenge->GetConveyorSeeds(aSeeds);
+		for (int i = 0; i < aSeedCount; i++)
+			Plant::PreloadPlantResources((SeedType)aSeeds[i].mItem);
+	}
+	// Loaded at boot on the other platforms.
+	ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_READYSETPLANT, true);
+	ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_TEXT_FADE_ON, true);
+	ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_FINAL_WAVE, true);
+	ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_FLAG, true);
+	ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_SUN, true);
 #endif
 
 	if (mApp->IsFirstTimeAdventureMode() && mBoard->mLevel <= 50)
@@ -580,10 +674,16 @@ void CutScene::PreloadResources()
 			&Sexy::SOUND_POINTS, &Sexy::SOUND_READYSETPLANT,
 			&Sexy::SOUND_AWOOGA, &Sexy::SOUND_FINALWAVE, &Sexy::SOUND_HUGE_WAVE,
 			&Sexy::SOUND_SHOVEL, &Sexy::SOUND_PLANTGROW,
+			&Sexy::SOUND_ZOMBIE_FALLING_1, &Sexy::SOUND_ZOMBIE_FALLING_2,
+			&Sexy::SOUND_PLASTICHIT, &Sexy::SOUND_PLASTICHIT2,
+			&Sexy::SOUND_SHIELDHIT, &Sexy::SOUND_SHIELDHIT2,
+			&Sexy::SOUND_LAWNMOWER, &Sexy::SOUND_COIN,
 		};
 		for (size_t i = 0; i < LENGTH(kCommonLevelSounds); i++)
 			mApp->mSoundManager->PreloadSound(*kCommonLevelSounds[i]);
 	}
+
+	PreloadLevelArt();
 #endif
 
 	PlaceStreetZombies();
@@ -1505,6 +1605,15 @@ void CutScene::EndSeedChooser()
 	mSeedChoosing = false;
 	mCutsceneTime = mCrazyDaveTime + TimeSeedChoserSlideOnEnd + 10;
 	mApp->mWidgetManager->SetFocus(mBoard);
+
+#ifdef LOW_MEMORY
+	// The chooser freed each plant definition as soon as its packet frame was
+	// cached (DrawCachedPlant). Load the picked ones now, before the camera pans
+	// back, rather than when the first one is planted.
+	PS2_PAUSE_MIXER_FOR_IO();
+	PreloadSeedBankResources();
+	PreloadLevelArt();
+#endif
 }
 
 bool CutScene::IsShowingCrazyDave()
@@ -1595,9 +1704,7 @@ void CutScene::Update()
 		}
 
 #ifdef LOW_MEMORY
-		// The chooser freed each plant definition as soon as its packet frame
-		// was cached (DrawCachedPlant); reload the ones the player actually
-		// took into the level so the first planting doesn't hitch.
+		// Normally a no-op; covers intros that skipped the chooser's own preload.
 		PreloadSeedBankResources();
 #endif
 		ShowShovel();

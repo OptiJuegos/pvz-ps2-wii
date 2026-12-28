@@ -137,6 +137,8 @@ public:
     void                    DrawStormFlash(Graphics* g, int theTime, int theMaxAmount);
     void                    UpdateRainingSeeds();
     /*inline*/ void         PlayBossEnter();
+    static const int        MAX_CONVEYOR_SEEDS = 20;
+    int                     GetConveyorSeeds(TodWeightedArray* aSeedPickArray);
     void                    UpdateConveyorBelt();
     void                    PortalStart();
     void                    UpdatePortalCombat();

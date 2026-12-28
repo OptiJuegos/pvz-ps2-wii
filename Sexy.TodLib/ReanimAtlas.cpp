@@ -73,6 +73,13 @@ MemoryImage* ReanimAtlasMakeBlankMemoryImage(int theWidth, int theHeight)
 	// new holes in the general heap. If it cannot serve the surface, the
 	// caller falls back to the already-supported un-atlased draw path.
 	aImage->mBits = static_cast<uint32_t*>(ConsoleScratchAlloc((aBitsCount + 1) * sizeof(uint32_t)));
+#ifdef PS2_PLATFORM
+	// Level art often leaves no 1MB hole in the pool, which is what the common
+	// zombie needs. Without its atlas every zombie draws piece by piece. The
+	// surface is freed right after the upload, so borrow it from the heap.
+	if (aImage->mBits == nullptr)
+		aImage->mBits = static_cast<uint32_t*>(malloc((aBitsCount + 1) * sizeof(uint32_t)));
+#endif
 	if (aImage->mBits == nullptr)
 	{
 		printf("[ATLAS] scratch unavailable for %dx%d (%uKB); using un-atlased path\n",
@@ -320,9 +327,9 @@ bool ReanimAtlas::ReanimAtlasCreate(ReanimatorDefinition* theReanimDef)
 	for (int aTrackIndex = 0; aTrackIndex < theReanimDef->mTracks.count; aTrackIndex++)
 	{
 		ReanimatorTrack* aTrack = &theReanimDef->mTracks.tracks[aTrackIndex];
-		for (int aKeyIndex = 0; aKeyIndex < aTrack->mTransforms.count; aKeyIndex++)  // 遍历每一帧上的贴图
+		for (int aKeyIndex = 0; aKeyIndex < aTrack->mTransforms.RefCount(); aKeyIndex++)  // 遍历每一帧上的贴图
 		{
-			Image* aImage = aTrack->mTransforms.mTransforms[aKeyIndex].mImage;
+			Image* aImage = aTrack->mTransforms.Ref(aKeyIndex).mImage;
 			// 如果存在贴图，且贴图的宽、高均不大于 254 像素，且相同的贴图未加入至图集图片数组中
 			if (aImage != nullptr && aImage->mWidth <= 254 && aImage->mHeight <= 254 && FindImage(aImage) < 0)
 			{
@@ -380,9 +387,9 @@ bool ReanimAtlas::ReanimAtlasCreate(ReanimatorDefinition* theReanimDef)
 	for (int aTrackIndex = 0; aTrackIndex < theReanimDef->mTracks.count; aTrackIndex++)
 	{
 		ReanimatorTrack* aTrack = &theReanimDef->mTracks.tracks[aTrackIndex];
-		for (int aKeyIndex = 0; aKeyIndex < aTrack->mTransforms.count; aKeyIndex++)  // 遍历每一帧上的贴图
+		for (int aKeyIndex = 0; aKeyIndex < aTrack->mTransforms.RefCount(); aKeyIndex++)  // 遍历每一帧上的贴图
 		{
-			Image*& aImage = aTrack->mTransforms.mTransforms[aKeyIndex].mImage;
+			Image*& aImage = aTrack->mTransforms.Ref(aKeyIndex).mImage;
 			if (aImage != nullptr && aImage->mWidth <= 254 && aImage->mHeight <= 254)
 			{
 				intptr_t aImageIndex = FindImage(aImage);

@@ -16,15 +16,19 @@
 #include "misc/GraphicsBlockArena.h"
 #endif
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #endif
 #include <set>
 #include <vector>
 
+#ifdef LOW_MEMORY
+#include "graphics/GLInterface.h"
+#endif
 #ifdef PS2_PLATFORM
 #include <pthread.h>
-#include "graphics/GLInterface.h"
 #include "platform/ps2/Ps2PvzServices.h"
 #endif
 
@@ -66,7 +70,7 @@ struct ReanimatorAttacherCache
 
 static const unsigned int REANIMATOR_ATTACHER_CACHE_SIZE = 256U;
 static ReanimatorAttacherCache gReanimatorAttacherCache[REANIMATOR_ATTACHER_CACHE_SIZE];
-static ReanimatorAttacherCache& ReanimatorGetAttacherCached(const ReanimatorTransform& theTransform);
+static ReanimatorAttacherCache& ReanimatorGetAttacherCached(const char* theText);
 
 struct ReanimatorBasePoseCacheEntry
 {
@@ -295,47 +299,129 @@ inline void ReanimationFillInMissingData(void*& thePrev, void*& theValue)
 		thePrev = theValue;
 }
 
+// Resolves the "same as previous frame" placeholders of a freshly read track.
+static void ReanimatorFillTrack(ReanimatorTrack* theTrack)
+{
+	ReanimatorTransform* aFrames = (ReanimatorTransform*)theTrack->mTransforms.mData;
+	float aPrevTransX = 0.0f;
+	float aPrevTransY = 0.0f;
+	float aPrevSkewX = 0.0f;
+	float aPrevSkewY = 0.0f;
+	float aPrevScaleX = 1.0f;
+	float aPrevScaleY = 1.0f;
+	float aPrevFrame = 0.0f;
+	float aPrevAlpha = 1.0f;
+	Image* aPrevImage = nullptr;
+	_Font* aPrevFont = nullptr;
+	const char* aPrevText = "";
+
+	// 遍历每一帧，依次用前一帧的数据填充后一帧的未定义数据，并重新记录前一帧的数据
+	for (int i = 0; i < theTrack->mTransforms.count; i++)
+	{
+		ReanimatorTransform& aTransform = aFrames[i];
+		ReanimationFillInMissingData(aPrevTransX, aTransform.mTransX);
+		ReanimationFillInMissingData(aPrevTransY, aTransform.mTransY);
+		ReanimationFillInMissingData(aPrevSkewX, aTransform.mSkewX);
+		ReanimationFillInMissingData(aPrevSkewY, aTransform.mSkewY);
+		ReanimationFillInMissingData(aPrevScaleX, aTransform.mScaleX);
+		ReanimationFillInMissingData(aPrevScaleY, aTransform.mScaleY);
+		ReanimationFillInMissingData(aPrevFrame, aTransform.mFrame);
+		ReanimationFillInMissingData(aPrevAlpha, aTransform.mAlpha);
+		ReanimationFillInMissingData((void*&)aPrevImage, (void*&)aTransform.mImage);
+		ReanimationFillInMissingData((void*&)aPrevFont, (void*&)aTransform.mFont);
+		if (*aTransform.mText == '\0')
+			aTransform.mText = aPrevText;
+		else
+			aPrevText = aTransform.mText;
+	}
+}
+
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+// Smallest unit that lets theMax fit in an int16, never finer than the precision
+// the animation files were authored with.
+static float ReanimatorPackUnit(float theMax, float theFileUnit)
+{
+	return theMax <= 32767.0f * theFileUnit ? theFileUnit : theMax / 32767.0f;
+}
+
+static short ReanimatorPackValue(float theValue, float theUnit)
+{
+	return (short)ClampInt(FloatRoundToInt(theValue / theUnit), -32767, 32767);
+}
+
+// Called once per track, right after it is read: fills it in, then packs it into
+// a ReanimatorPackedTrack. Doing it per track means at most one unpacked track is
+// alive while a definition loads.
+void ReanimatorFinishTrack(ReanimatorTrack* theTrack)
+{
+	const int aCount = theTrack->mTransforms.count;
+	if (aCount == 0)
+		return;
+	TOD_ASSERT(aCount <= 0xFFFF);
+
+	ReanimatorFillTrack(theTrack);
+	ReanimatorTransform* aFrames = (ReanimatorTransform*)theTrack->mTransforms.mData;
+	float aMaxTrans = 0.0f, aMaxSkew = 0.0f, aMaxScale = 0.0f;
+	for (int i = 0; i < aCount; i++)
+	{
+		const ReanimatorTransform& aFrame = aFrames[i];
+		aMaxTrans = std::max(aMaxTrans, std::max(fabsf(aFrame.mTransX), fabsf(aFrame.mTransY)));
+		aMaxSkew = std::max(aMaxSkew, std::max(fabsf(aFrame.mSkewX), fabsf(aFrame.mSkewY)));
+		aMaxScale = std::max(aMaxScale, std::max(fabsf(aFrame.mScaleX), fabsf(aFrame.mScaleY)));
+	}
+
+	ReanimatorPackedTrack aHeader;
+	aHeader.mTransUnit = ReanimatorPackUnit(aMaxTrans, 0.1f);
+	aHeader.mSkewUnit = ReanimatorPackUnit(aMaxSkew, 0.1f);
+	aHeader.mScaleUnit = ReanimatorPackUnit(aMaxScale, 0.001f);
+
+	std::vector<ReanimatorRefs> aRefs;
+	std::vector<ReanimatorPackedTransform> aRuns;
+	std::vector<unsigned short> aRunIndex(aCount);
+	for (int i = 0; i < aCount; i++)
+	{
+		const ReanimatorTransform& aFrame = aFrames[i];
+		size_t aRef = 0;
+		while (aRef < aRefs.size() && (aRefs[aRef].mImage != aFrame.mImage || aRefs[aRef].mFont != aFrame.mFont || aRefs[aRef].mText != aFrame.mText))
+			aRef++;
+		if (aRef == aRefs.size())
+			aRefs.push_back({ aFrame.mImage, aFrame.mFont, aFrame.mText });
+
+		ReanimatorPackedTransform aPacked;
+		aPacked.mTransX = ReanimatorPackValue(aFrame.mTransX, aHeader.mTransUnit);
+		aPacked.mTransY = ReanimatorPackValue(aFrame.mTransY, aHeader.mTransUnit);
+		aPacked.mSkewX = ReanimatorPackValue(aFrame.mSkewX, aHeader.mSkewUnit);
+		aPacked.mSkewY = ReanimatorPackValue(aFrame.mSkewY, aHeader.mSkewUnit);
+		aPacked.mScaleX = ReanimatorPackValue(aFrame.mScaleX, aHeader.mScaleUnit);
+		aPacked.mScaleY = ReanimatorPackValue(aFrame.mScaleY, aHeader.mScaleUnit);
+		aPacked.mFrame = (signed char)FloatRoundToInt(aFrame.mFrame);
+		aPacked.mAlpha = (unsigned char)ClampInt(FloatRoundToInt(aFrame.mAlpha * 100.0f), 0, 255);
+		aPacked.mRef = (unsigned short)aRef;
+		if (aRuns.empty() || memcmp(&aRuns.back(), &aPacked, sizeof(aPacked)) != 0)
+			aRuns.push_back(aPacked);
+		aRunIndex[i] = (unsigned short)(aRuns.size() - 1);
+	}
+	delete[] (char*)aFrames;
+	theTrack->mTransforms.mData = nullptr;
+
+	aHeader.mRefCount = (int)aRefs.size();
+	aHeader.mRunCount = (int)aRuns.size();
+	ReanimatorPackedTrack* aTrack = (ReanimatorPackedTrack*)DefinitionAlloc(sizeof(aHeader) +
+		aRefs.size() * sizeof(aRefs[0]) + aRuns.size() * sizeof(aRuns[0]) + aCount * sizeof(aRunIndex[0]));
+	*aTrack = aHeader;
+	memcpy(aTrack->Refs(), aRefs.data(), aRefs.size() * sizeof(aRefs[0]));
+	memcpy(aTrack->Runs(), aRuns.data(), aRuns.size() * sizeof(aRuns[0]));
+	memcpy(aTrack->RunIndex(), aRunIndex.data(), aCount * sizeof(aRunIndex[0]));
+	theTrack->mTransforms.mData = aTrack;
+}
+#endif
+
 //0x4715F0 : (*def, eax = string& fileName)  //esp -= 0x4
 bool ReanimationLoadDefinition(const SexyString& theFileName, ReanimatorDefinition* theDefinition)
 {
+	// On consoles the definition loader has already run ReanimatorFinishTrack.
 	if (!DefinitionLoadXML(theFileName, &gReanimatorDefMap, theDefinition))
 		return false;
-
-	for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count; aTrackIndex++)
-	{
-		ReanimatorTrack* aTrack = &theDefinition->mTracks.tracks[aTrackIndex];
-		float aPrevTransX = 0.0f;
-		float aPrevTransY = 0.0f;
-		float aPrevSkewX = 0.0f;
-		float aPrevSkewY = 0.0f;
-		float aPrevScaleX = 1.0f;
-		float aPrevScaleY = 1.0f;
-		float aPrevFrame = 0.0f;
-		float aPrevAlpha = 1.0f;
-		Image* aPrevImage = nullptr;
-		_Font* aPrevFont = nullptr;
-		const char* aPrevText = "";
-
-		// 遍历每一帧，依次用前一帧的数据填充后一帧的未定义数据，并重新记录前一帧的数据
-		for (int i = 0; i < aTrack->mTransforms.count; i++)
-		{
-			ReanimatorTransform& aTransform = aTrack->mTransforms.mTransforms[i];
-			ReanimationFillInMissingData(aPrevTransX, aTransform.mTransX);
-			ReanimationFillInMissingData(aPrevTransY, aTransform.mTransY);
-			ReanimationFillInMissingData(aPrevSkewX, aTransform.mSkewX);
-			ReanimationFillInMissingData(aPrevSkewY, aTransform.mSkewY);
-			ReanimationFillInMissingData(aPrevScaleX, aTransform.mScaleX);
-			ReanimationFillInMissingData(aPrevScaleY, aTransform.mScaleY);
-			ReanimationFillInMissingData(aPrevFrame, aTransform.mFrame);
-			ReanimationFillInMissingData(aPrevAlpha, aTransform.mAlpha);
-			ReanimationFillInMissingData((void*&)aPrevImage, (void*&)aTransform.mImage);
-			ReanimationFillInMissingData((void*&)aPrevFont, (void*&)aTransform.mFont);
-			if (*aTransform.mText == '\0')
-				aTransform.mText = aPrevText;
-			else
-				aPrevText = aTransform.mText;
-		}
-	}
 
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
 	for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count; aTrackIndex++)
@@ -344,17 +430,12 @@ bool ReanimationLoadDefinition(const SexyString& theFileName, ReanimatorDefiniti
 		if (strncasecmp(aTrack->mName, "attacher__", 10) != 0)
 			continue;
 
-		const char* aLastText = nullptr;
-		for (int i = 0; i < aTrack->mTransforms.count; i++)
-		{
-			ReanimatorTransform& aTransform = aTrack->mTransforms.mTransforms[i];
-			if (aTransform.mText != aLastText)
-			{
-				ReanimatorGetAttacherCached(aTransform);
-				aLastText = aTransform.mText;
-			}
-		}
+		for (int i = 0; i < aTrack->mTransforms.RefCount(); i++)
+			ReanimatorGetAttacherCached(aTrack->mTransforms.Ref(i).mText);
 	}
+#else
+	for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count; aTrackIndex++)
+		ReanimatorFillTrack(&theDefinition->mTracks.tracks[aTrackIndex]);
 #endif
 	return true;
 }
@@ -374,9 +455,9 @@ void ReanimationFreeDefinition(ReanimatorDefinition* theDefinition)
 		for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count && !aBelongsToDefinition; aTrackIndex++)
 		{
 			ReanimatorTrack* aTrack = &theDefinition->mTracks.tracks[aTrackIndex];
-			for (int i = 0; i < aTrack->mTransforms.count; i++)
+			for (int i = 0; i < aTrack->mTransforms.RefCount(); i++)
 			{
-				if (aTrack->mTransforms.mTransforms[i].mText == aCache.mSourceText)
+				if (aTrack->mTransforms.Ref(i).mText == aCache.mSourceText)
 				{
 					aBelongsToDefinition = true;
 					break;
@@ -404,15 +485,21 @@ void ReanimationFreeDefinition(ReanimatorDefinition* theDefinition)
 	for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count; aTrackIndex++)
 	{
 		ReanimatorTrack* aTrack = &theDefinition->mTracks.tracks[aTrackIndex];
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+		// DefinitionFreeMap only understands the unpacked layout.
+		delete[] (char*)aTrack->mTransforms.mData;
+		aTrack->mTransforms = { nullptr, 0 };
+#else
 		const char* aPrevText = nullptr;
 		for (int i = 0; i < aTrack->mTransforms.count; i++)
 		{
-			ReanimatorTransform& aTransform = aTrack->mTransforms.mTransforms[i];
+			ReanimatorTransform& aTransform = aTrack->mTransforms[i];
 			if (*aTransform.mText != '\0' && aTransform.mText == aPrevText)
 				aTransform.mText = "";
 			else
 				aPrevText = aTransform.mText;
 		}
+#endif
 	}
 
 	// 释放定义
@@ -533,6 +620,9 @@ void ReanimationCreateAtlas(ReanimatorDefinition* theDefinition, ReanimationType
 	}
 #endif
 
+	// One park for the whole atlas. Each source image parks the mixer on its own
+	// and waits for it to finish its chunk, which adds up to half a second.
+	PS2_PAUSE_MIXER_FOR_IO();
 	PerfTimer aTimer;
 	aTimer.Start();
 	TodHesitationTrace("preatlas");
@@ -620,6 +710,28 @@ void ReanimationPreload(ReanimationType theReanimationType)
 		TodSandImageIfNeeded(aReanimDef->mReanimAtlas->mMemoryImage);
 	}
 }
+
+#ifdef LOW_MEMORY
+// Decodes and uploads the art of a loaded definition that did not make it into
+// its atlas, which otherwise happens the first time each piece is drawn.
+void ReanimationPreloadLooseImages(ReanimationType theReanimationType)
+{
+	ReanimatorDefinition* aReanimDef = &gReanimatorDefArray[(int)theReanimationType];
+	for (int aTrackIndex = 0; aTrackIndex < aReanimDef->mTracks.count; aTrackIndex++)
+	{
+		const ReanimatorTransformArray& aTransforms = aReanimDef->mTracks.tracks[aTrackIndex].mTransforms;
+		for (int i = 0; i < aTransforms.RefCount(); i++)
+		{
+			Image* aImage = aTransforms.Ref(i).mImage;
+			// Values up to 1000 are atlas indices, see GetEncodedReanimAtlas.
+			if ((uintptr_t)aImage <= 1000 || (aReanimDef->mReanimAtlas != nullptr && aReanimDef->mReanimAtlas->FindImage(aImage) >= 0))
+				continue;
+			TodSandImageIfNeeded(aImage);
+			gSexyAppBase->mGLInterface->CreateImageTexture((MemoryImage*)aImage);
+		}
+	}
+}
+#endif
 
 //0x471B00
 void Reanimation::ReanimationInitialize(float theX, float theY, ReanimatorDefinition* theDefinition)
@@ -850,8 +962,17 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 	TOD_ASSERT(theTrackIndex >= 0 && theTrackIndex < mDefinition->mTracks.count);
 	ReanimatorTrack* aTrack = &mDefinition->mTracks.tracks[theTrackIndex];
 	TOD_ASSERT(aTrack->mTransforms.count == mDefinition->mTracks.tracks[0].mTransforms.count);
-	ReanimatorTransform& aTransBefore = aTrack->mTransforms.mTransforms[theFrameTime->mAnimFrameBeforeInt];  // 前一帧的变换定义
-	ReanimatorTransform& aTransAfter = aTrack->mTransforms.mTransforms[theFrameTime->mAnimFrameAfterInt];  // 后一帧的变换定义
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+	// Most tracks hold still (or stay hidden) between frames: decode once, no lerp.
+	ReanimatorPackedTrack* aPacked = (ReanimatorPackedTrack*)aTrack->mTransforms.mData;
+	if (aPacked->RunIndex()[theFrameTime->mAnimFrameBeforeInt] == aPacked->RunIndex()[theFrameTime->mAnimFrameAfterInt])
+	{
+		*theTransform = aTrack->mTransforms[theFrameTime->mAnimFrameBeforeInt];
+		return;
+	}
+#endif
+	const ReanimatorTransform& aTransBefore = aTrack->mTransforms[theFrameTime->mAnimFrameBeforeInt];  // 前一帧的变换定义
+	const ReanimatorTransform& aTransAfter = aTrack->mTransforms[theFrameTime->mAnimFrameAfterInt];  // 后一帧的变换定义
 
 	theTransform->mTransX = FloatLerp(aTransBefore.mTransX, aTransAfter.mTransX, theFrameTime->mFraction);
 	theTransform->mTransY = FloatLerp(aTransBefore.mTransY, aTransAfter.mTransY, theFrameTime->mFraction);
@@ -1373,13 +1494,13 @@ void Reanimation::GetFramesForLayer(const char* theTrackName, int& theFrameStart
 	theFrameStart = 0;
 	theFrameCount = 1;
 	for (int i = 0; i < aTrack->mTransforms.count; i++)
-		if (aTrack->mTransforms.mTransforms[i].mFrame >= 0.0f)
+		if (!aTrack->mTransforms.IsBlank(i))
 		{
 			theFrameStart = i;  // 取轨道上的首个非空白帧作为起始帧
 			break;
 		}
 	for (int j = theFrameStart; j < aTrack->mTransforms.count; j++)
-		if (aTrack->mTransforms.mTransforms[j].mFrame >= 0.0f)
+		if (!aTrack->mTransforms.IsBlank(j))
 			theFrameCount = j - theFrameStart + 1;  // 取从起始帧至轨道最后一个非空白帧之间为帧数量
 }
 
@@ -1613,9 +1734,9 @@ static void ReanimationCollectSourceImages(ReanimatorDefinition* theDefinition, 
 	for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count; aTrackIndex++)
 	{
 		ReanimatorTrack* aTrack = &theDefinition->mTracks.tracks[aTrackIndex];
-		for (int i = 0; i < aTrack->mTransforms.count; i++)
+		for (int i = 0; i < aTrack->mTransforms.RefCount(); i++)
 		{
-			Image* aImage = aTrack->mTransforms.mTransforms[i].mImage;
+			Image* aImage = aTrack->mTransforms.Ref(i).mImage;
 			if (aImage != nullptr && (uintptr_t)aImage > 1000)
 				theImages.insert(aImage);
 		}
@@ -1758,7 +1879,7 @@ float Reanimation::GetTrackVelocity(const char* theTrackName)
 	TOD_ASSERT(aTrackIndex >= 0 && aTrackIndex < mDefinition->mTracks.count);
 
 	ReanimatorTrack* aTrack = &mDefinition->mTracks.tracks[aTrackIndex];
-	float aDis = aTrack->mTransforms.mTransforms[aFrameTime.mAnimFrameAfterInt].mTransX - aTrack->mTransforms.mTransforms[aFrameTime.mAnimFrameBeforeInt].mTransX;
+	float aDis = aTrack->mTransforms[aFrameTime.mAnimFrameAfterInt].mTransX - aTrack->mTransforms[aFrameTime.mAnimFrameBeforeInt].mTransX;
 	return aDis * SECONDS_PER_UPDATE * mAnimRate;  // 瞬时速率 = 两帧间的横坐标之差 * 一帧的时长 * 动画速率
 }
 
@@ -1770,7 +1891,7 @@ bool Reanimation::IsTrackShowing(const char* theTrackName)
 	int aTrackIndex = FindTrackIndex(theTrackName);
 	TOD_ASSERT(aTrackIndex >= 0 && aTrackIndex < mDefinition->mTracks.count);
 
-	return mDefinition->mTracks.tracks[aTrackIndex].mTransforms.mTransforms[aFrameTime.mAnimFrameAfterInt].mFrame >= 0.0f;  // 返回下一整数帧是否存在图像
+	return !mDefinition->mTracks.tracks[aTrackIndex].mTransforms.IsBlank(aFrameTime.mAnimFrameAfterInt);  // 返回下一整数帧是否存在图像
 }
 
 //0x473980
@@ -1883,9 +2004,9 @@ static ReanimationType ReanimatorFindTypeForName(const char* theName, size_t the
 	return ReanimationType::REANIM_NONE;
 }
 
-static void ReanimatorParseAttacherCached(const ReanimatorTransform& theTransform, ReanimatorAttacherCache& theCache)
+static void ReanimatorParseAttacherCached(const char* theText, ReanimatorAttacherCache& theCache)
 {
-	theCache.mSourceText = theTransform.mText;
+	theCache.mSourceText = theText;
 	theCache.mTrackName = nullptr;
 	theCache.mTrackNameLength = 0;
 	theCache.mReanimationType = ReanimationType::REANIM_NONE;
@@ -1893,10 +2014,10 @@ static void ReanimatorParseAttacherCached(const ReanimatorTransform& theTransfor
 	theCache.mLoopType = (unsigned char)ReanimLoopType::REANIM_LOOP;
 	theCache.mValid = 1;
 
-	if (theTransform.mText == nullptr)
+	if (theText == nullptr)
 		return;
 
-	const char* aReanimName = strstr(theTransform.mText, "__");
+	const char* aReanimName = strstr(theText, "__");
 	if (aReanimName == nullptr)
 		return;
 
@@ -1948,24 +2069,24 @@ static void ReanimatorParseAttacherCached(const ReanimatorTransform& theTransfor
 	}
 }
 
-static ReanimatorAttacherCache& ReanimatorGetAttacherCached(const ReanimatorTransform& theTransform)
+static ReanimatorAttacherCache& ReanimatorGetAttacherCached(const char* theText)
 {
-	uintptr_t aTextKey = reinterpret_cast<uintptr_t>(theTransform.mText);
+	uintptr_t aTextKey = reinterpret_cast<uintptr_t>(theText);
 	unsigned int aCacheIndex = (unsigned int)((aTextKey >> 4U) & (REANIMATOR_ATTACHER_CACHE_SIZE - 1U));
 	for (unsigned int aProbe = 0; aProbe < 4U; aProbe++)
 	{
 		ReanimatorAttacherCache& aCache = gReanimatorAttacherCache[(aCacheIndex + aProbe) & (REANIMATOR_ATTACHER_CACHE_SIZE - 1U)];
-		if (aCache.mValid && aCache.mSourceText == theTransform.mText)
+		if (aCache.mValid && aCache.mSourceText == theText)
 			return aCache;
 		if (!aCache.mValid)
 		{
-			ReanimatorParseAttacherCached(theTransform, aCache);
+			ReanimatorParseAttacherCached(theText, aCache);
 			return aCache;
 		}
 	}
 
 	ReanimatorAttacherCache& aCache = gReanimatorAttacherCache[aCacheIndex];
-	ReanimatorParseAttacherCached(theTransform, aCache);
+	ReanimatorParseAttacherCached(theText, aCache);
 	return aCache;
 }
 
@@ -1997,7 +2118,7 @@ static void ReanimatorGetFramesForLayerSpan(Reanimation* theReanimation, const c
 	theFrameCount = 1;
 	for (int i = 0; i < aTrack->mTransforms.count; i++)
 	{
-		if (aTrack->mTransforms.mTransforms[i].mFrame >= 0.0f)
+		if (!aTrack->mTransforms.IsBlank(i))
 		{
 			theFrameStart = i;
 			break;
@@ -2005,7 +2126,7 @@ static void ReanimatorGetFramesForLayerSpan(Reanimation* theReanimation, const c
 	}
 	for (int i = theFrameStart; i < aTrack->mTransforms.count; i++)
 	{
-		if (aTrack->mTransforms.mTransforms[i].mFrame >= 0.0f)
+		if (!aTrack->mTransforms.IsBlank(i))
 			theFrameCount = i - theFrameStart + 1;
 	}
 }
@@ -2088,14 +2209,14 @@ void Reanimation::AttacherSynchWalkSpeed(int theTrackIndex, Reanimation* theAtta
 	GetFrameTime(&aFrameTime);
 
 	int aPlaceHolderFrameStart = aFrameTime.mAnimFrameBeforeInt;
-	while (aPlaceHolderFrameStart > mFrameStart && aTrack->mTransforms.mTransforms[aPlaceHolderFrameStart - 1].mText == aTrack->mTransforms.mTransforms[aPlaceHolderFrameStart].mText)
+	while (aPlaceHolderFrameStart > mFrameStart && aTrack->mTransforms.RefsAt(aPlaceHolderFrameStart - 1).mText == aTrack->mTransforms.RefsAt(aPlaceHolderFrameStart).mText)
 		aPlaceHolderFrameStart--;  // 取当前所在区间的第一帧
 	int aPlaceHolderFrameEnd = aFrameTime.mAnimFrameBeforeInt;
-	while (aPlaceHolderFrameEnd < mFrameStart + mFrameCount - 1 && aTrack->mTransforms.mTransforms[aPlaceHolderFrameEnd + 1].mText == aTrack->mTransforms.mTransforms[aPlaceHolderFrameEnd].mText)
+	while (aPlaceHolderFrameEnd < mFrameStart + mFrameCount - 1 && aTrack->mTransforms.RefsAt(aPlaceHolderFrameEnd + 1).mText == aTrack->mTransforms.RefsAt(aPlaceHolderFrameEnd).mText)
 		aPlaceHolderFrameEnd++;  // 取当前所在区间的最后一帧
 	int aPlaceHolderFrameCount = aPlaceHolderFrameEnd - aPlaceHolderFrameStart;
-	ReanimatorTransform& aPlaceHolderStartTrans = aTrack->mTransforms.mTransforms[aPlaceHolderFrameStart];
-	ReanimatorTransform& aPlaceHolderEndTrans = aTrack->mTransforms.mTransforms[aPlaceHolderFrameEnd];
+	const ReanimatorTransform& aPlaceHolderStartTrans = aTrack->mTransforms[aPlaceHolderFrameStart];
+	const ReanimatorTransform& aPlaceHolderEndTrans = aTrack->mTransforms[aPlaceHolderFrameEnd];
 	if (FloatApproxEqual(mAnimRate, 0.0f))  // 如果动画自身的速率为 0
 	{
 		theAttachReanim->mAnimRate = 0.0f;  // 附属动画的速率也为 0
@@ -2111,8 +2232,8 @@ void Reanimation::AttacherSynchWalkSpeed(int theTrackIndex, Reanimation* theAtta
 
 	int aGroundTrackIndex = theAttachReanim->FindTrackIndex("_ground");
 	ReanimatorTrack* aGroundTrack = &theAttachReanim->mDefinition->mTracks.tracks[aGroundTrackIndex];
-	ReanimatorTransform& aTransformGuyStart = aGroundTrack->mTransforms.mTransforms[theAttachReanim->mFrameStart];
-	ReanimatorTransform& aTransformGuyEnd = aGroundTrack->mTransforms.mTransforms[theAttachReanim->mFrameStart + theAttachReanim->mFrameCount - 1];
+	const ReanimatorTransform& aTransformGuyStart = aGroundTrack->mTransforms[theAttachReanim->mFrameStart];
+	const ReanimatorTransform& aTransformGuyEnd = aGroundTrack->mTransforms[theAttachReanim->mFrameStart + theAttachReanim->mFrameCount - 1];
 	float aGuyDistance = aTransformGuyEnd.mTransX - aTransformGuyStart.mTransX;  // 实际动画在完整动作周期内的位移
 	if (aGuyDistance < FLT_EPSILON || aPlaceHolderDistance < FLT_EPSILON)  // 如果占位位移为 0 或实际动画周期位移为 0，则附属动画无法移动
 	{
@@ -2156,7 +2277,7 @@ void Reanimation::UpdateAttacherTrack(int theTrackIndex)
 #endif
 
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	ReanimatorAttacherCache& aAttacherInfo = ReanimatorGetAttacherCached(aTransform);
+	ReanimatorAttacherCache& aAttacherInfo = ReanimatorGetAttacherCached(aTransform.mText);
 	ReanimationType aReanimationType = aTransform.mFrame == -1.0f ? ReanimationType::REANIM_NONE : aAttacherInfo.mReanimationType;
 #else
 	AttacherInfo aAttacherInfo;
