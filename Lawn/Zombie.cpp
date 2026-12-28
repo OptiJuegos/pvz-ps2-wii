@@ -6430,9 +6430,26 @@ Zombie* Zombie::FindZombieTarget()
     if (mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING)
         return nullptr;
 
+    // Zombies only fight hypnotized ones, and there are usually none. Look for them
+    // once per update rather than once per zombie, which made hordes quadratic.
+    static Board* sCheckedBoard = nullptr;
+    static int sCheckedCounter = 0;
+    static bool sAnyMindControlled = false;
+    Zombie* aZombie = nullptr;
+    if (sCheckedBoard != mBoard || sCheckedCounter != mBoard->mMainCounter)
+    {
+        sCheckedBoard = mBoard;
+        sCheckedCounter = mBoard->mMainCounter;
+        sAnyMindControlled = false;
+        while (!sAnyMindControlled && mBoard->IterateZombies(aZombie))
+            sAnyMindControlled = aZombie->mMindControlled;
+    }
+    if (!mMindControlled && !sAnyMindControlled)
+        return nullptr;
+
     Rect aAttackRect = GetZombieAttackRect();
 
-    Zombie* aZombie = nullptr;
+    aZombie = nullptr;
     while (mBoard->IterateZombies(aZombie))
     {
         if (mMindControlled != aZombie->mMindControlled && 

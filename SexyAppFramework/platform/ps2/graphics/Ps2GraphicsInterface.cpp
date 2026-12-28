@@ -1150,21 +1150,7 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 	{
 		Ps2GsTexture& texture = mTextures[0].mTexture;
 		PrepareTextureForDraw(texture);
-		for (int triangle = 0; triangle < theNumTriangles; ++triangle)
-		{
-			const TriVertex* vertices = theVertices[triangle];
-			Ps2Vertex nativeVertices[3];
-			for (int i = 0; i < 3; ++i)
-			{
-				nativeVertices[i].sx = vertices[i].x + tx;
-				nativeVertices[i].sy = vertices[i].y + ty;
-				nativeVertices[i].sz = 0;
-				nativeVertices[i].color = GetColorFromTriVertex(vertices[i], theColor);
-				nativeVertices[i].tu = vertices[i].u * mMaxTotalU;
-				nativeVertices[i].tv = vertices[i].v * mMaxTotalV;
-			}
-			DrawVertexTriangle(&texture, nativeVertices[0], nativeVertices[1], nativeVertices[2]);
-		}
+		Ps2GsRendererDrawTriVertices(&texture, theVertices, theNumTriangles, theColor, tx, ty, mMaxTotalU, mMaxTotalV);
 	}
 	else
 	{
@@ -1197,14 +1183,6 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 					aMaxV = aVertex[i].tv;
 			}
 
-			VertexList aMasterList;
-			aMasterList.push_back(aVertex[0]);
-			aMasterList.push_back(aVertex[1]);
-			aMasterList.push_back(aVertex[2]);
-
-
-			VertexList aList;
-
 			int aLeft = floorf(aMinU);
 			int aTop = floorf(aMinV);
 			int aRight = ceilf(aMaxU);
@@ -1219,6 +1197,28 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 				aBottom = mTexVecHeight;
 
 			TextureDataPiece &aStandardPiece = mTextures[0];
+
+			// Entirely inside one piece, as most are: nothing to split.
+			if (aRight == aLeft + 1 && aBottom == aTop + 1 && aMinU >= aLeft && aMinV >= aTop && aMaxU <= aRight && aMaxV <= aBottom)
+			{
+				TextureDataPiece &aPiece = mTextures[aTop*mTexVecWidth + aLeft];
+				const float aScaleU = aLeft == mTexVecWidth-1 ? (float)aStandardPiece.mWidth / aPiece.mWidth : 1.0f;
+				const float aScaleV = aTop == mTexVecHeight-1 ? (float)aStandardPiece.mHeight / aPiece.mHeight : 1.0f;
+				for (k=0; k<3; k++)
+				{
+					aVertex[k].tu = (aVertex[k].tu - aLeft) * aScaleU;
+					aVertex[k].tv = (aVertex[k].tv - aTop) * aScaleV;
+				}
+				PrepareTextureForDraw(aPiece.mTexture);
+				DrawVertexTriangle(&aPiece.mTexture, aVertex[0], aVertex[1], aVertex[2]);
+				continue;
+			}
+
+			VertexList aMasterList;
+			aMasterList.push_back(aVertex[0]);
+			aMasterList.push_back(aVertex[1]);
+			aMasterList.push_back(aVertex[2]);
+
 			for (i=aTop; i<aBottom; i++)
 			{
 				for (j=aLeft; j<aRight; j++)

@@ -728,6 +728,22 @@ uint64_t* Ps2GsCommandBufferReserve(Ps2GsCommandPrimitive primitive,
 	return registers;
 }
 
+int Ps2GsCommandBufferExtend(int primitiveCount)
+{
+	const int registersPerPrimitive = Ps2GsCommandRegistersPerPrimitive(sActivePrimitive);
+	const int roomPrimitives = PS2_GS_COMMAND_MAX_PRIMITIVES - sPrimitiveCount;
+	const int roomRegisters = (PS2_GS_COMMAND_MAX_REGISTERS - sRegisterCount) / registersPerPrimitive;
+	if (primitiveCount > roomPrimitives)
+		primitiveCount = roomPrimitives;
+	if (primitiveCount > roomRegisters)
+		primitiveCount = roomRegisters;
+
+	sRegisterCount += primitiveCount * registersPerPrimitive;
+	sPrimitiveCount += primitiveCount;
+	sActivePrimitiveCount += primitiveCount;
+	return primitiveCount;
+}
+
 void Ps2GsCommandBufferInvalidateTextureState(Ps2GsTexture* texture)
 {
 	if (!texture || sQueuedTexture == texture)

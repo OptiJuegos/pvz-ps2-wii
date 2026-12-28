@@ -9,6 +9,8 @@
 #include "Ps2GsCommandBuffer.h"
 #include "Ps2GsTexture.h"
 #include "Ps2RenderStats.h"
+#include "Common.h"
+#include "graphics/TriVertex.h"
 
 extern GSGLOBAL* gsGlobal;
 
@@ -47,11 +49,19 @@ static inline uint8_t Ps2GsTextureModulateChannel(uint8_t channel)
 
 static inline uint64_t Ps2GsTextureColor(uint32_t color)
 {
+	// Neighbouring vertices nearly always share their color.
+	static uint32_t sLastColor = 0;
+	static uint64_t sLastValue = 0;
+	if (color == sLastColor)
+		return sLastValue;
+
 	const uint8_t red = Ps2GsTextureModulateChannel((uint8_t)((color >> 0) & 0xFF));
 	const uint8_t green = Ps2GsTextureModulateChannel((uint8_t)((color >> 8) & 0xFF));
 	const uint8_t blue = Ps2GsTextureModulateChannel((uint8_t)((color >> 16) & 0xFF));
 	const uint8_t alpha = (uint8_t)((color >> 24) & 0xFF);
-	return GS_SETREG_RGBAQ(red, green, blue, (uint8_t)(alpha >> 1), 0);
+	sLastColor = color;
+	sLastValue = GS_SETREG_RGBAQ(red, green, blue, (uint8_t)(alpha >> 1), 0);
+	return sLastValue;
 }
 
 static inline uint64_t Ps2GsPackedXyz(float x, float y)
@@ -222,6 +232,52 @@ void Ps2GsRendererDrawTexturedTriangle(Ps2GsTexture* texture,
 	registers[8] = Ps2GsPackedXyz(x3, y3);
 }
 
+void Ps2GsRendererDrawTriVertices(Ps2GsTexture* texture, const Sexy::TriVertex vertices[][3],
+	int triangleCount, uint32_t color, float offsetX, float offsetY, float scaleU, float scaleV)
+{
+	if (!texture || !gsGlobal)
+		return;
+
+	// GS coordinates are 12.4 fixed point.
+	const float toX = Ps2GsX(1.0f) * 16.0f;
+	const float toY = Ps2GsY(1.0f) * 16.0f;
+	const int originX = gsGlobal->OffsetX;
+	const int originY = gsGlobal->OffsetY;
+	const int maxU = texture->mGs.Width * 16;
+	const int maxV = texture->mGs.Height * 16;
+	const float toU = scaleU * maxU;
+	const float toV = scaleV * maxV;
+	const int limitU = maxU < 1024 * 16 ? maxU : 1024 * 16 - 1;
+	const int limitV = maxV < 1024 * 16 ? maxV : 1024 * 16 - 1;
+
+	while (triangleCount > 0)
+	{
+		uint64_t* registers = Ps2GsCommandBufferReserve(PS2_GS_COMMAND_TEXTURED_TRIANGLE,
+			texture, texture->mGs.Filter, sBlendMode);
+		if (!registers)
+			return;
+		const int batch = 1 + Ps2GsCommandBufferExtend(triangleCount - 1);
+		const Sexy::TriVertex* vertex = vertices[0];
+		const Sexy::TriVertex* const end = vertex + batch * 3;
+		for (; vertex != end; ++vertex, registers += 3)
+		{
+			int x = (int)((vertex->x + offsetX) * toX) + originX;
+			int y = (int)((vertex->y + offsetY) * toY) + originY;
+			int u = (int)(vertex->u * toU);
+			int v = (int)(vertex->v * toV);
+			x = x < 0 ? 0 : x > 0xFFFF ? 0xFFFF : x;
+			y = y < 0 ? 0 : y > 0xFFFF ? 0xFFFF : y;
+			u = u < 0 ? 0 : u > limitU ? limitU : u;
+			v = v < 0 ? 0 : v > limitV ? limitV : v;
+			registers[0] = Ps2GsTextureColor(vertex->color ? vertex->color : color);
+			registers[1] = GS_SETREG_UV(u, v);
+			registers[2] = GS_SETREG_XYZ2(x, y, 0xFFFF);
+		}
+		vertices += batch;
+		triangleCount -= batch;
+	}
+}
+
 void Ps2GsRendererFlushQueue()
 {
 	if (!gsGlobal || !gsGlobal->Os_Queue)
@@ -247,7 +303,25 @@ void Ps2GsRendererPresent()
 	if (!gsGlobal)
 		return;
 	Ps2GsRendererFlushQueue();
-	gsKit_sync_flip(gsGlobal);
+
+	// VSINT stays set once a vertical blank has gone by, and is cleared below after
+	// each flip. If it is already set this frame is late: show it now instead of
+	// idling until the next blank, which turned a 17 ms frame into a 33 ms one.
+	static volatile uint64_t* const kGsCsr = (volatile uint64_t*)0x12001000;
+	const uint64_t kVsyncInterrupt = 8;
+	if (gsGlobal->FirstFrame == GS_SETTING_OFF && (*kGsCsr & kVsyncInterrupt) != 0)
+	{
+		Ps2GsCommandSyncFinish();
+		gsKit_display_buffer(gsGlobal);
+		gsKit_switch_context(gsGlobal);
+		gsKit_setactive(gsGlobal);
+	}
+	else
+	{
+		gsKit_sync_flip(gsGlobal);
+	}
+	*kGsCsr = kVsyncInterrupt;
+
 	// Latch the residency counters for the frame that just finished.
 	ps2_dbg_texture_frame_reset();
 	ps2_dbg_queue_frame_reset();

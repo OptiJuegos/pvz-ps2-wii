@@ -773,7 +773,7 @@ void Reanimation::Update()
 
 	TOD_ASSERT(std::isfinite(mAnimRate));
 	mLastFrameTime = mAnimTime;  // 更新上一帧的循环率
-	mAnimTime += SECONDS_PER_UPDATE * mAnimRate / mFrameCount;  // 更新当前循环率
+	mAnimTime += (float)SECONDS_PER_UPDATE * mAnimRate / mFrameCount;  // 更新当前循环率
 
 	if (mAnimRate > 0)
 	{
@@ -863,7 +863,10 @@ void Reanimation::Update()
 		}
 
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-		bool aIsAttacher = strncasecmp(mDefinition->mTracks.tracks[aTrackIndex].mName, "attacher__", 10) == 0;
+		// Checked for every track on every update: rule out most names ("anim_...",
+		// "Zombie_...") before calling strncasecmp.
+		const char* aTrackName = mDefinition->mTracks.tracks[aTrackIndex].mName;
+		bool aIsAttacher = (aTrackName[0] | 0x20) == 'a' && (aTrackName[1] | 0x20) == 't' && strncasecmp(aTrackName, "attacher__", 10) == 0;
 		bool aNeedsTransform = aIsAttacher || aTrack->mAttachmentID != AttachmentID::ATTACHMENTID_NULL;
 		ReanimatorTransform aTransform;
 		if (aNeedsTransform)
@@ -1318,7 +1321,7 @@ void Reanimation::GetFrameTime(ReanimatorFrameTime* theFrameTime)
 	else
 		aFrameCount = mFrameCount - 1;
 	float aAnimPosition = mFrameStart + mAnimTime * aFrameCount;
-	float aAnimFrameBefore = floor(aAnimPosition);
+	float aAnimFrameBefore = floorf(aAnimPosition);
 	theFrameTime->mFraction = aAnimPosition - aAnimFrameBefore;
 	theFrameTime->mAnimFrameBeforeInt = FloatRoundToInt(aAnimFrameBefore);
 	if (theFrameTime->mAnimFrameBeforeInt >= mFrameStart + mFrameCount - 1)  // 如果当前处于结束的一帧
@@ -1379,12 +1382,19 @@ void Reanimation::Draw(Graphics* g)
 	DrawRenderGroup(g, RENDER_GROUP_NORMAL);
 }
 
+// Zombies look tracks up by name on every update; the first letter alone rules
+// out most of them without calling strcasecmp.
+static inline bool TrackNameEquals(const char* theName1, const char* theName2)
+{
+	return ((theName1[0] ^ theName2[0]) & ~0x20) == 0 && strcasecmp(theName1, theName2) == 0;
+}
+
 //0x472F30
 // GOTY @Patoke: 0x477640
 int Reanimation::FindTrackIndex(const char* theTrackName)
 {
 	for (int aTrackIndex = 0; aTrackIndex < mDefinition->mTracks.count; aTrackIndex++)
-		if (strcasecmp(mDefinition->mTracks.tracks[aTrackIndex].mName, theTrackName) == 0)
+		if (TrackNameEquals(mDefinition->mTracks.tracks[aTrackIndex].mName, theTrackName))
 			return aTrackIndex;
 
 	TodTrace("Can't find track '%s'", theTrackName);
@@ -1519,7 +1529,7 @@ void Reanimation::SetFramesForLayer(const char* theTrackName)
 bool Reanimation::TrackExists(const char* theTrackName)
 {
 	for (int aTrackIndex = 0; aTrackIndex < mDefinition->mTracks.count; aTrackIndex++)
-		if (strcasecmp(mDefinition->mTracks.tracks[aTrackIndex].mName, theTrackName) == 0)
+		if (TrackNameEquals(mDefinition->mTracks.tracks[aTrackIndex].mName, theTrackName))
 			return true;
 	return false;
 }
@@ -1880,7 +1890,7 @@ float Reanimation::GetTrackVelocity(const char* theTrackName)
 
 	ReanimatorTrack* aTrack = &mDefinition->mTracks.tracks[aTrackIndex];
 	float aDis = aTrack->mTransforms[aFrameTime.mAnimFrameAfterInt].mTransX - aTrack->mTransforms[aFrameTime.mAnimFrameBeforeInt].mTransX;
-	return aDis * SECONDS_PER_UPDATE * mAnimRate;  // 瞬时速率 = 两帧间的横坐标之差 * 一帧的时长 * 动画速率
+	return aDis * (float)SECONDS_PER_UPDATE * mAnimRate;  // 瞬时速率 = 两帧间的横坐标之差 * 一帧的时长 * 动画速率
 }
 
 //0x473930
@@ -1933,7 +1943,7 @@ void Reanimation::AssignRenderGroupToPrefix(const char* theTrackName, int theRen
 void Reanimation::PropogateColorToAttachments()
 {
 	for (int i = 0; i < mDefinition->mTracks.count; i++)
-		AttachmentPropogateColor(
+		if (mTrackInstances[i].mAttachmentID != AttachmentID::ATTACHMENTID_NULL) AttachmentPropogateColor(
 			mTrackInstances[i].mAttachmentID, mColorOverride, mEnableExtraAdditiveDraw, mExtraAdditiveColor, mEnableExtraOverlayDraw, mExtraOverlayColor
 		);
 }

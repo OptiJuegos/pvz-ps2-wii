@@ -21,11 +21,21 @@ void PoolEffect::PoolEffectInitialize()
     mCausticImage = new MemoryImage(gSexyAppBase);
     mCausticImage->mWidth = CAUSTIC_IMAGE_WIDTH;
     mCausticImage->mHeight = CAUSTIC_IMAGE_HEIGHT;
+#ifdef PS2_PLATFORM
+    // The texture changes every frame, so hand it over already palettized: index
+    // is alpha, colour is always white. Converting it from 32 bits took 7 ms.
+    mCausticImage->mColorIndices = new unsigned char[CAUSTIC_IMAGE_WIDTH * CAUSTIC_IMAGE_HEIGHT];
+    memset(mCausticImage->mColorIndices, 0, CAUSTIC_IMAGE_WIDTH * CAUSTIC_IMAGE_HEIGHT);
+    mCausticImage->mColorTable = new uint32_t[256];
+    for (int i = 0; i < 256; i++)
+        mCausticImage->mColorTable[i] = ((uint32_t)i << 24) | 0x00FFFFFF;
+#else
     mCausticImage->mBits = new uint32_t[CAUSTIC_IMAGE_WIDTH * CAUSTIC_IMAGE_HEIGHT + 1];
-    mCausticImage->mHasTrans = true;
-    mCausticImage->mHasAlpha = true;
     memset(mCausticImage->mBits, 0xFF, CAUSTIC_IMAGE_WIDTH * CAUSTIC_IMAGE_HEIGHT * 4); //4
     mCausticImage->mBits[CAUSTIC_IMAGE_WIDTH * CAUSTIC_IMAGE_HEIGHT] = MEMORYCHECK_ID;
+#endif
+    mCausticImage->mHasTrans = true;
+    mCausticImage->mHasAlpha = true;
 
     mCausticGrayscaleImage = new unsigned char[256 * 256];
     MemoryImage* aCausticGrayscaleImage = (MemoryImage*)IMAGE_POOL_CAUSTIC_EFFECT;
@@ -56,46 +66,50 @@ void PoolEffect::PoolEffectDispose()
     delete[] mCausticGrayscaleImage;
 }
 
-//0x469BC0
-unsigned int PoolEffect::BilinearLookupFixedPoint(unsigned int u, unsigned int v)
+// Scrolled bilinear lookup into the 256x256 caustic map. The map advances a whole
+// number of texels per pixel, so the blend weights are the same for every pixel
+// of a frame and only the four texels change.
+struct CausticLayer
 {
-    unsigned int timeU = u & 0xFFFF0000;
-    unsigned int timeV = v & 0xFFFF0000;
-    unsigned int factorU1 = ((u - timeU) & 0x0000FFFE) + 1;
-    unsigned int factorV1 = ((v - timeV) & 0x0000FFFE) + 1;
-    unsigned int factorU0 = 65536 - factorU1;
-    unsigned int factorV0 = 65536 - factorV1;
-    unsigned int indexU0 = (timeU >> 16) % 256;
-    unsigned int indexU1 = ((timeU >> 16) + 1) % 256;
-    unsigned int indexV0 = (timeV >> 16) % 256;
-    unsigned int indexV1 = ((timeV >> 16) + 1) % 256;
+    const unsigned char* mMap;
+    unsigned int mU, mV;
+    unsigned int mWeight00, mWeight10, mWeight01, mWeight11;
 
-    return
-        ((((factorU0 * factorV1) / 65536) * mCausticGrayscaleImage[indexV1 * 256 + indexU0]) / 65536) +
-        ((((factorU1 * factorV1) / 65536) * mCausticGrayscaleImage[indexV1 * 256 + indexU1]) / 65536) +
-        ((((factorU0 * factorV0) / 65536) * mCausticGrayscaleImage[indexV0 * 256 + indexU0]) / 65536) +
-        ((((factorU1 * factorV0) / 65536) * mCausticGrayscaleImage[indexV0 * 256 + indexU1]) / 65536);
-}
+    CausticLayer(const unsigned char* theMap, unsigned int theU, unsigned int theV) : mMap(theMap), mU(theU >> 16), mV(theV >> 16)
+    {
+        unsigned int aFactorU1 = (theU & 0xFFFE) + 1;
+        unsigned int aFactorV1 = (theV & 0xFFFE) + 1;
+        unsigned int aFactorU0 = 65536 - aFactorU1;
+        unsigned int aFactorV0 = 65536 - aFactorV1;
+        mWeight00 = (aFactorU0 * aFactorV0) >> 16;
+        mWeight10 = (aFactorU1 * aFactorV0) >> 16;
+        mWeight01 = (aFactorU0 * aFactorV1) >> 16;
+        mWeight11 = (aFactorU1 * aFactorV1) >> 16;
+    }
+
+    inline unsigned int Sample(int x, int y) const
+    {
+        unsigned int aCol0 = (mU + x) & 255, aCol1 = (mU + x + 1) & 255;
+        const unsigned char* aRow0 = &mMap[((mV + y) & 255) << 8];
+        const unsigned char* aRow1 = &mMap[((mV + y + 1) & 255) << 8];
+        return ((mWeight01 * aRow1[aCol0]) >> 16) + ((mWeight11 * aRow1[aCol1]) >> 16) +
+            ((mWeight00 * aRow0[aCol0]) >> 16) + ((mWeight10 * aRow0[aCol1]) >> 16);
+    }
+};
 
 //0x469CA0
 void PoolEffect::UpdateWaterEffect()
 {
-    int idx = 0;
-    for (int y = 0; y < CAUSTIC_IMAGE_HEIGHT; y++)
+    int timePool0 = mPoolCounter << 16;
+    int timePool1 = ((mPoolCounter & 65535) + 1) << 16;
+    CausticLayer aLayer1(mCausticGrayscaleImage, 0U - timePool1 / 6, (256U << 17) + timePool0 / 8); //scroll speed
+    CausticLayer aLayer0(mCausticGrayscaleImage, timePool0 / 10, 0U); //scroll speed
+
+    for (int y = 0; y < CAUSTIC_IMAGE_HEIGHT; y += CAUSTIC_STEP)
     {
-        int timeV1 = (256 - y) << 17;
-        int timeV0 = y << 17;
-
-        for (int x = 0; x < CAUSTIC_IMAGE_WIDTH; x++)
+        for (int x = 0; x < CAUSTIC_IMAGE_WIDTH; x += CAUSTIC_STEP)
         {
-            uint32_t* pix = &mCausticImage->mBits[idx];
-
-            int timeU = x << 17;
-            int timePool0 = mPoolCounter << 16;
-            int timePool1 = ((mPoolCounter & 65535) + 1) << 16;
-            int a1 = (unsigned char)BilinearLookupFixedPoint(timeU - timePool1 / 6, timeV1 + timePool0 / 8); //scroll speed
-            int a0 = (unsigned char)BilinearLookupFixedPoint(timeU + timePool0 / 10, timeV0); //scroll speed
-            unsigned char a = (unsigned char)((a0 + a1) / 2);
+            unsigned char a = (unsigned char)(((unsigned char)aLayer0.Sample(x * 2, y * 2) + (unsigned char)aLayer1.Sample(x * 2, y * -2)) / 2);
 
             unsigned char alpha;
             if (a >= 160U)
@@ -111,8 +125,12 @@ void PoolEffect::UpdateWaterEffect()
                 alpha = 0;
             }
 
-            *pix = (*pix & 0x00FFFFFF) + (((int)alpha / 3) << 24); //alpha of caustic effect
-            idx++;
+            //alpha of caustic effect
+#ifdef PS2_PLATFORM
+            mCausticImage->mColorIndices[y * CAUSTIC_IMAGE_WIDTH + x] = alpha / 3;
+#else
+            mCausticImage->mBits[y * CAUSTIC_IMAGE_WIDTH + x] = 0x00FFFFFF + (((int)alpha / 3) << 24);
+#endif
         }
     }
 
@@ -139,6 +157,32 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight)
     float aGridSquareX = IMAGE_POOL->GetWidth() / 15.0f;
     float aGridSquareY = IMAGE_POOL->GetHeight() / 5.0f;
     float aOffsetArray[3][16][6][2] = {{{{ 0 }}}};
+
+    //every wave below repeats after 4*PI; large arguments make sinf several times slower
+    float aPoolPhase = mPoolCounter * PI; //speed, * 2 is default
+    float aWaveTime1 = fmodf(aPoolPhase / 800.0f, 4.0f * (float)PI);
+    float aWaveTime2 = fmodf(aPoolPhase / 150.0f, 4.0f * (float)PI);
+    float aWaveTime3 = fmodf(aPoolPhase / 900.0f, 4.0f * (float)PI);
+    float aWaveTime4 = aWaveTime1;
+    float aWaveTime5 = fmodf(aPoolPhase / 110.0f, 4.0f * (float)PI);
+
+    //horizontal offsets only depend on the row and vertical ones only on the column
+    float aRowWave[3][6], aColumnWave[3][16];
+    for (int y = 1; y < 5; y++)
+    {
+        float yPhase = y * (6.0f * (float)PI / 5.0f); //more speed options, 5.0f
+        aRowWave[0][y] = sinf(yPhase + aWaveTime2) * 0.002f + sinf(yPhase + aWaveTime1) * 0.005f;
+        aRowWave[1][y] = sinf(yPhase * 0.2f + aWaveTime2) * 0.015f + sinf(yPhase * 0.2f + aWaveTime1) * 0.012f;
+        aRowWave[2][y] = sinf(yPhase + aWaveTime1 * 1.5f) * 0.004f + sinf(yPhase + aWaveTime2 * 1.5f) * 0.005f;
+    }
+    for (int x = 1; x < 15; x++)
+    {
+        float xPhase = x * (6.0f * (float)PI / 15.0f); //15.0f
+        aColumnWave[0][x] = sinf(xPhase + aWaveTime5) * 0.01f + sinf(xPhase + aWaveTime3) * 0.015f + sinf(xPhase + aWaveTime4) * 0.005f;
+        aColumnWave[1][x] = sinf(xPhase * 0.2f + aWaveTime5) * 0.005f + sinf(xPhase * 0.2f + aWaveTime3) * 0.015f + sinf(xPhase * 0.2f + aWaveTime4) * 0.02f;
+        aColumnWave[2][x] = sinf(xPhase * 4.0f + aWaveTime5 * 2.5f) * 0.005f + sinf(xPhase * 2.0f + aWaveTime3 * 2.5f) * 0.04f + sinf(xPhase * 3.0f + aWaveTime4 * 2.5f) * 0.02f;
+    }
+
     for (int x = 0; x <= 15; x++)
     {
         for (int y = 0; y <= 5; y++) //handles the caustic effect
@@ -146,31 +190,13 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight)
 			//scales the effect, multiplying by 10 seems to mostly fix it, original at right
             aOffsetArray[2][x][y][0] = x / 150.0f; //15
             aOffsetArray[2][x][y][1] = y / 50.0f; //5
-            if (x != 0 && x != 15 && y != 0 && y != 5)
+            if (x != 0 && x != 15 && y != 0 && y != 5) //the border does not move
             {
-                float aPoolPhase = mPoolCounter * 1 * PI; //speed, * 2 is default
-                float aWaveTime1 = aPoolPhase / 800.0;
-                float aWaveTime2 = aPoolPhase / 150.0;
-                float aWaveTime3 = aPoolPhase / 900.0;
-                float aWaveTime4 = aPoolPhase / 800.0;
-                float aWaveTime5 = aPoolPhase / 110.0;
-                float xPhase = x * 3.0f * 2 * PI / 15.0f; //15.0f
-                float yPhase = y * 3.0f * 2 * PI / 5.0f; //more speed options, 5.0f
-                //verticies for rendering, dividing by 1 gives interesting results
-                aOffsetArray[0][x][y][0] = sin(yPhase + aWaveTime2) * 0.002f + sin(yPhase + aWaveTime1) * 0.005f;
-                aOffsetArray[0][x][y][1] = sin(xPhase + aWaveTime5) * 0.01f + sin(xPhase + aWaveTime3) * 0.015f + sin(xPhase + aWaveTime4) * 0.005f;
-                aOffsetArray[1][x][y][0] = sin(yPhase * 0.2f + aWaveTime2) * 0.015f + sin(yPhase * 0.2f + aWaveTime1) * 0.012f;
-                aOffsetArray[1][x][y][1] = sin(xPhase * 0.2f + aWaveTime5) * 0.005f + sin(xPhase * 0.2f + aWaveTime3) * 0.015f + sin(xPhase * 0.2f + aWaveTime4) * 0.02f;
-                aOffsetArray[2][x][y][0] += sin(yPhase + aWaveTime1 * 1.5f) * 0.004f + sin(yPhase + aWaveTime2 * 1.5f) * 0.005f;
-                aOffsetArray[2][x][y][1] += sin(xPhase * 4.0f + aWaveTime5 * 2.5f) * 0.005f + sin(xPhase * 2.0f + aWaveTime3 * 2.5f) * 0.04f + sin(xPhase * 3.0f + aWaveTime4 * 2.5f) * 0.02f;
-            }
-            else
-            {
-				//skip animation
-                aOffsetArray[0][x][y][0] = 0.0f;
-                aOffsetArray[0][x][y][1] = 0.0f;
-                aOffsetArray[1][x][y][0] = 0.0f;
-                aOffsetArray[1][x][y][1] = 0.0f;
+                for (int aLayer = 0; aLayer < 3; aLayer++)
+                {
+                    aOffsetArray[aLayer][x][y][0] += aRowWave[aLayer][y];
+                    aOffsetArray[aLayer][x][y][1] += aColumnWave[aLayer][x];
+                }
             }
         }
     }

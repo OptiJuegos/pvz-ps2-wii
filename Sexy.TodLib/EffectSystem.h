@@ -23,7 +23,9 @@ class TodTriangleGroup
 {
 public:
     Image*                      mImage;
-    TriVertex                   mVertArray[MAX_TRIANGLES][3];
+    // In a union so that it stays uninitialized: clearing its 15 KB for every
+    // animation drawn costs more than filling the few triangles it holds.
+    union { TriVertex           mVertArray[MAX_TRIANGLES][3]; };
     int                         mTriangleCount;
     int                         mDrawMode;
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)

@@ -5,6 +5,11 @@
 
 constexpr const int CAUSTIC_IMAGE_WIDTH = 128;
 constexpr const int CAUSTIC_IMAGE_HEIGHT = 64;
+#ifdef PS2_PLATFORM
+constexpr const int CAUSTIC_STEP = 2; // textures are stored at half size, taking every other texel
+#else
+constexpr const int CAUSTIC_STEP = 1;
+#endif
 
 namespace Sexy
 {
@@ -26,7 +31,6 @@ public:
 	void				PoolEffectDispose();
 	void				PoolEffectDraw(Sexy::Graphics* g, bool theIsNight);
 	void				UpdateWaterEffect();
-	unsigned int		BilinearLookupFixedPoint(unsigned int u, unsigned int v);
 	//unsigned int		BilinearLookup(float u, float v);
 	void				PoolEffectUpdate();
 };

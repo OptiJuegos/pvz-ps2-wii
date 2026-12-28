@@ -1091,6 +1091,21 @@ void SexyMatrix3Inverse(const SexyMatrix3& m, SexyMatrix3 &r)
 //0x512E20
 void SexyMatrix3Multiply(SexyMatrix3& m, const SexyMatrix3& l, const SexyMatrix3& r)
 {
+	// 2D transforms all end in 0 0 1, which saves more than half of the products.
+	if (l.m20 == 0.0f && l.m21 == 0.0f && l.m22 == 1.0f && r.m20 == 0.0f && r.m21 == 0.0f && r.m22 == 1.0f)
+	{
+		float m00 = l.m00 * r.m00 + l.m01 * r.m10;
+		float m01 = l.m00 * r.m01 + l.m01 * r.m11;
+		float m02 = l.m00 * r.m02 + l.m01 * r.m12 + l.m02;
+		float m10 = l.m10 * r.m00 + l.m11 * r.m10;
+		float m11 = l.m10 * r.m01 + l.m11 * r.m11;
+		float m12 = l.m10 * r.m02 + l.m11 * r.m12 + l.m12;
+		m.m00 = m00; m.m01 = m01; m.m02 = m02;
+		m.m10 = m10; m.m11 = m11; m.m12 = m12;
+		m.m20 = 0.0f; m.m21 = 0.0f; m.m22 = 1.0f;
+		return;
+	}
+
 	//SexyMatrix3 temp = l * r;
 	SexyMatrix3 temp;
 	temp.m00 = l.m00 * r.m00 + l.m01 * r.m10 + l.m02 * r.m20;
@@ -1146,6 +1161,9 @@ int ColorComponentMultiply(int theColor1, int theColor2)
 //0x513050
 Color ColorsMultiply(const Color& theColor1, const Color& theColor2)
 {
+	if (theColor2 == Color::White)
+		return theColor1;
+
 	return Color(
 		ColorComponentMultiply(theColor1.mRed, theColor2.mRed), 
 		ColorComponentMultiply(theColor1.mGreen, theColor2.mGreen),

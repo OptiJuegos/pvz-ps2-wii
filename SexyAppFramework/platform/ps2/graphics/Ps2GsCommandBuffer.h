@@ -18,6 +18,9 @@ enum Ps2GsCommandPrimitive
 void Ps2GsCommandBufferInit();
 uint64_t* Ps2GsCommandBufferReserve(Ps2GsCommandPrimitive primitive,
 	Ps2GsTexture* texture, uint32_t filter, int blendMode);
+// Grows the reservation just returned by Ps2GsCommandBufferReserve by up to
+// primitiveCount more, contiguous with it. Returns how many fit.
+int Ps2GsCommandBufferExtend(int primitiveCount);
 void Ps2GsCommandBufferSealRun();
 void Ps2GsCommandBufferEmit();
 void Ps2GsCommandBufferExecuteQueue();
