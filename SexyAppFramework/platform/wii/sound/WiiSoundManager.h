@@ -36,6 +36,8 @@
 #include <string>
 #include <pthread.h>
 
+class ModuleMusic;
+
 namespace Sexy
 {
 
@@ -195,6 +197,10 @@ public:
 //
 // Takes ownership of theOggData (malloc'd); frees it on stop or on failure.
 bool WiiMusicPlay(unsigned char* theOggData, int theSize, bool theLoop);
+// Same for tracker music, owned and deleted by the stream too.
+bool WiiMusicPlayModule(ModuleMusic* theModule);
+// The tracker music playing, to drive its layers; null with OGG or in silence.
+ModuleMusic* WiiMusicGetModule();
 void WiiMusicStop();
 void WiiMusicSetPaused(bool thePaused);
 bool WiiMusicIsPlaying();

@@ -33,6 +33,7 @@ namespace {
 
 #ifdef LOW_MEMORY
 #include "graphics/MemoryImage.h"
+#include "graphics/GLInterface.h"
 // Shed the backgrounds' decoded bits (~840KB each) at a phase cut, but KEEP
 // their textures. The incoming phase's transition wipe draws the outgoing
 // phase's backgrounds clipped for its first ~125 frames, so evicting textures
@@ -55,6 +56,72 @@ static void CreditsEvictBackgrounds()
 }
 #else
 static void CreditsEvictBackgrounds() { }
+#endif
+
+#ifdef LOW_MEMORY
+// Decodes the art of the whole movie. Lazy images otherwise do it on their first
+// draw, and reading them mid-song stalled the movie about a hundred times. Stops at
+// the memory pressure line; whatever is left keeps loading on demand.
+static void CreditsPreloadArt(LawnApp* theApp)
+{
+	auto aHasRoom = [theApp]()
+	{
+		if (!theApp->IsRuntimeMemoryUnderPressure())
+			return true;
+		theApp->PurgeLazyImageBits(true);
+		return !theApp->IsRuntimeMemoryUnderPressure();
+	};
+
+	if (theApp->mSoundManager != nullptr)
+	{
+		theApp->mSoundManager->PreloadSound(SOUND_SCREAM);
+		theApp->mSoundManager->PreloadSound(SOUND_DOLPHIN_APPEARS);
+	}
+
+	// The slowest to decode go first.
+	Image* const aImages[] = {
+		IMAGE_BACKGROUND1, IMAGE_BACKGROUND2, IMAGE_BACKGROUND3, IMAGE_BACKGROUND4, IMAGE_BACKGROUND5,
+		IMAGE_FOG, IMAGE_POOL_BASE, IMAGE_POOL_SHADING, IMAGE_POOL_BASE_NIGHT, IMAGE_POOL_SHADING_NIGHT, IMAGE_POOL,
+		IMAGE_BACKGROUND3_GAMEOVER_INTERIOR_OVERLAY, IMAGE_BACKGROUND3_GAMEOVER_MASK, IMAGE_BACKGROUND5_GAMEOVER_MASK,
+		IMAGE_REANIM_CREDITS_DISCOLIGHTS, IMAGE_REANIM_CREDITS_FOGMACHINE,
+		IMAGE_REANIM_SUNFLOWER_HEAD_SING1, IMAGE_REANIM_SUNFLOWER_HEAD_SING2, IMAGE_REANIM_SUNFLOWER_HEAD_SING3,
+		IMAGE_REANIM_SUNFLOWER_HEAD_SING4, IMAGE_REANIM_SUNFLOWER_HEAD_SING5, IMAGE_REANIM_SUNFLOWER_HEAD_WINK,
+		IMAGE_BRAIN, IMAGE_PLANTSHADOW, IMAGE_PLANTSHADOW2
+	};
+	for (Image* aImage : aImages)
+	{
+		if (!aHasRoom())
+			return;
+		TodSandImageIfNeeded(aImage);
+		theApp->mGLInterface->CreateImageTexture((MemoryImage*)aImage);
+	}
+
+	for (unsigned int i = 0; i < gReanimatorDefCount; i++)
+	{
+		if (gReanimatorDefArray[i].mTracks.tracks == nullptr || i == ReanimationType::REANIM_SELECTOR_SCREEN)
+			continue;
+		if (!aHasRoom())
+			return;
+		ReanimationPreloadLooseImages((ReanimationType)i);
+	}
+
+	for (ParticleEffect aEffect : { ParticleEffect::PARTICLE_CREDIT_STROBE, ParticleEffect::PARTICLE_CREDITS_RAYSWIPE, ParticleEffect::PARTICLE_CREDITS_FOG,
+		ParticleEffect::PARTICLE_CREDITS_ZOMBIEHEADWIPE, ParticleEffect::PARTICLE_MELONSPLASH })
+	{
+		const TodParticleDefinition& aDef = gParticleDefArray[(int)aEffect];
+		for (int i = 0; i < aDef.mEmitterDefCount; i++)
+		{
+			if (!aHasRoom())
+				return;
+			if (aDef.mEmitterDefs[i].mImage != nullptr)
+			{
+				TodSandImageIfNeeded(aDef.mEmitterDefs[i].mImage);
+				theApp->mGLInterface->CreateImageTexture((MemoryImage*)aDef.mEmitterDefs[i].mImage);
+			}
+		}
+	}
+	theApp->PurgeLazyImageBits(true);
+}
 #endif
 
 static CreditsTiming gCreditsTiming[] = {  //0x6A1AD8
@@ -529,6 +596,9 @@ void CreditScreen::PreLoadCredits()
     ReanimationPreload(ReanimationType::REANIM_PUFFSHROOM);
     ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_SUNSHROOM, true);
     ReanimationPreload(ReanimationType::REANIM_SUNSHROOM);
+#ifdef LOW_MEMORY
+    CreditsPreloadArt(mApp);
+#endif
 
     ReanimatorDefinition* aMain2Def = &gReanimatorDefArray[(int)ReanimationType::REANIM_CREDITS_MAIN2];
     for (int aTrackIndex = 0; aTrackIndex < aMain2Def->mTracks.count; aTrackIndex++)
@@ -536,7 +606,7 @@ void CreditScreen::PreLoadCredits()
         ReanimatorTrack* aTrack = &aMain2Def->mTracks.tracks[aTrackIndex];
         for (int aTransIndex = 0; aTransIndex < aTrack->mTransforms.count; aTransIndex++)
         {
-            ReanimatorTransform& aTrans = aTrack->mTransforms.mTransforms[aTransIndex];
+            ReanimatorRefs& aTrans = aTrack->mTransforms.RefsAt(aTransIndex);
             if (aTransIndex < 124 && (strcmp(aTrack->mName, "Words") == 0 || strcmp(aTrack->mName, "Words2") == 0))
             {
                 aTrans.mFont = FONT_BRIANNETOD32BLACK;
@@ -549,7 +619,7 @@ void CreditScreen::PreLoadCredits()
         ReanimatorTrack* aTrack = &aMain3Def->mTracks.tracks[aTrackIndex];
         for (int aTransIndex = 0; aTransIndex < aTrack->mTransforms.count; aTransIndex++)
         {
-            ReanimatorTransform& aTrans = aTrack->mTransforms.mTransforms[aTransIndex];
+            ReanimatorRefs& aTrans = aTrack->mTransforms.RefsAt(aTransIndex);
             if (aTransIndex < 124 && (strcmp(aTrack->mName, "Words") == 0 || strcmp(aTrack->mName, "Words2") == 0))
             {
                 aTrans.mFont = FONT_BRIANNETOD32BLACK;
@@ -562,7 +632,7 @@ void CreditScreen::PreLoadCredits()
         ReanimatorTrack* aTrack = &aUndeadDef->mTracks.tracks[aTrackIndex];
         for (int aTransIndex = 0; aTransIndex < aTrack->mTransforms.count; aTransIndex++)
         {
-            ReanimatorTransform& aTrans = aTrack->mTransforms.mTransforms[aTransIndex];
+            ReanimatorRefs& aTrans = aTrack->mTransforms.RefsAt(aTransIndex);
             if (aTrans.mFont)
             {
                 aTrans.mFont = FONT_BRIANNETOD32BLACK;
@@ -838,13 +908,7 @@ void CreditScreen::Draw(Graphics* g)
     if (mDrawCount == 2)
     {
 #ifdef LOW_MEMORY
-        // Warm only phase 1's background. Committing all five 1400x600
-        // backgrounds pins ~4MB of texture copies on a heap already ~23MB
-        // deep after PreLoadCredits, and the decode of the first one walks
-        // past the ~26MB ceiling — the "credits freeze the console" bug.
-        // The others fault in when their phase first draws them; phase cuts
-        // shed only their decoded bits (textures stay for the transition
-        // wipes — see CreditsEvictBackgrounds).
+        // PreLoadCredits already decoded the backgrounds, as far as memory allowed.
         g->DrawImage(IMAGE_BACKGROUND1, 0, 0);
         mApp->PurgeLazyImageBits(true);
 #else

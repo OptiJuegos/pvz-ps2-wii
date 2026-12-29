@@ -498,17 +498,15 @@ void TodTriangleGroup::AddTriangle(Graphics* g, Image* theImage, const SexyMatri
 	TriVertex (*aTriRef)[3] = aVertBuffer;
 	if (mTriangleCount + 2 <= MAX_TRIANGLES)
 	{
+		float aClipX0 = theClipRect.mX, aClipX1 = theClipRect.mX + theClipRect.mWidth;
+		float aClipY0 = theClipRect.mY, aClipY1 = theClipRect.mY + theClipRect.mHeight;
 		if ((
 				theClipRect.mX == 0 && theClipRect.mY == 0 && theClipRect.mWidth == BOARD_WIDTH && theClipRect.mHeight == BOARD_HEIGHT && gSexyAppBase->Is3DAccelerated()
 			) || (
-				theClipRect.mX <= tp[0].x && theClipRect.mX + theClipRect.mWidth >= tp[0].x && 
-				theClipRect.mX <= tp[1].x && theClipRect.mX + theClipRect.mWidth >= tp[1].x &&
-				theClipRect.mX <= tp[2].x && theClipRect.mX + theClipRect.mWidth >= tp[2].x && 
-				theClipRect.mX <= tp[3].x && theClipRect.mX + theClipRect.mWidth >= tp[3].x &&
-				theClipRect.mY <= tp[0].y && theClipRect.mY + theClipRect.mHeight >= tp[0].y && 
-				theClipRect.mY <= tp[1].y && theClipRect.mY + theClipRect.mHeight >= tp[1].y &&
-				theClipRect.mY <= tp[2].y && theClipRect.mY + theClipRect.mHeight >= tp[2].y && 
-				theClipRect.mY <= tp[3].y && theClipRect.mY + theClipRect.mHeight >= tp[3].y
+				aClipX0 <= tp[0].x && aClipX1 >= tp[0].x && aClipY0 <= tp[0].y && aClipY1 >= tp[0].y &&
+				aClipX0 <= tp[1].x && aClipX1 >= tp[1].x && aClipY0 <= tp[1].y && aClipY1 >= tp[1].y &&
+				aClipX0 <= tp[2].x && aClipX1 >= tp[2].x && aClipY0 <= tp[2].y && aClipY1 >= tp[2].y &&
+				aClipX0 <= tp[3].x && aClipX1 >= tp[3].x && aClipY0 <= tp[3].y && aClipY1 >= tp[3].y
 			))
 		{
 			aNoClipping = true;

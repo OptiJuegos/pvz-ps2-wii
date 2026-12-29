@@ -70,6 +70,7 @@ public:
     static /*inline*/ bool      Is2x2Zombie(ZombieType theZombieType);
     void                        PreloadResources();
     void                        PreloadSeedBankResources();
+    void                        PreloadLevelArt();
     /*inline*/ bool             IsBeforePreloading();
     /*inline*/ bool             IsShowingCrazyDave();
     bool                        IsNonScrollingCutscene();

@@ -455,7 +455,7 @@ void TodDrawImageCelScaled(Graphics* g, Image* theImageStrip, int thePosX, int t
 	g->DrawImage(theImageStrip, aDestRect, aSrcRect);
 }
 
-static const int POOL_SIZE = 4096;
+static const int POOL_SIZE = 1024;	// characters times layers, in one call
 static RenderCommand gRenderCommandPool[POOL_SIZE];
 static RenderCommand* gRenderTail[256];
 static RenderCommand* gRenderHead[256];
@@ -1017,7 +1017,14 @@ void FixPixelsOnAlphaEdgeForBlending(Image* theImage)
 	{
 		for (int x = 0; x < theImage->mWidth; x++)
 		{
-			if ((*aBitsPtr & 0xFF000000UL) == 0)  // 如果像素的不透明度为 0
+			// Most transparent pixels are nowhere near an edge.
+			const int w = theImage->mWidth;
+			if ((*aBitsPtr & 0xFF000000UL) == 0 && x > 0 && y > 0 && x < w - 1 && y < theImage->mHeight - 1 &&
+				((aBitsPtr[-w - 1] | aBitsPtr[-w] | aBitsPtr[-w + 1] | aBitsPtr[w - 1] | aBitsPtr[w] | aBitsPtr[w + 1]) & 0xFF000000UL) == 0)
+			{
+				*aBitsPtr = 0;
+			}
+			else if ((*aBitsPtr & 0xFF000000UL) == 0)  // 如果像素的不透明度为 0
 			{
 				*aBitsPtr = AverageNearByPixels(aImage, aBitsPtr, x, y);  // 计算该点周围非透明像素的平均颜色
 			}
@@ -1091,6 +1098,21 @@ void SexyMatrix3Inverse(const SexyMatrix3& m, SexyMatrix3 &r)
 //0x512E20
 void SexyMatrix3Multiply(SexyMatrix3& m, const SexyMatrix3& l, const SexyMatrix3& r)
 {
+	// 2D transforms all end in 0 0 1, which saves more than half of the products.
+	if (l.m20 == 0.0f && l.m21 == 0.0f && l.m22 == 1.0f && r.m20 == 0.0f && r.m21 == 0.0f && r.m22 == 1.0f)
+	{
+		float m00 = l.m00 * r.m00 + l.m01 * r.m10;
+		float m01 = l.m00 * r.m01 + l.m01 * r.m11;
+		float m02 = l.m00 * r.m02 + l.m01 * r.m12 + l.m02;
+		float m10 = l.m10 * r.m00 + l.m11 * r.m10;
+		float m11 = l.m10 * r.m01 + l.m11 * r.m11;
+		float m12 = l.m10 * r.m02 + l.m11 * r.m12 + l.m12;
+		m.m00 = m00; m.m01 = m01; m.m02 = m02;
+		m.m10 = m10; m.m11 = m11; m.m12 = m12;
+		m.m20 = 0.0f; m.m21 = 0.0f; m.m22 = 1.0f;
+		return;
+	}
+
 	//SexyMatrix3 temp = l * r;
 	SexyMatrix3 temp;
 	temp.m00 = l.m00 * r.m00 + l.m01 * r.m10 + l.m02 * r.m20;
@@ -1146,6 +1168,9 @@ int ColorComponentMultiply(int theColor1, int theColor2)
 //0x513050
 Color ColorsMultiply(const Color& theColor1, const Color& theColor2)
 {
+	if ((theColor2.mRed & theColor2.mGreen & theColor2.mBlue & theColor2.mAlpha) == 255) // white
+		return theColor1;
+
 	return Color(
 		ColorComponentMultiply(theColor1.mRed, theColor2.mRed), 
 		ColorComponentMultiply(theColor1.mGreen, theColor2.mGreen),

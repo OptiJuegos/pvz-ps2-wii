@@ -6,6 +6,7 @@
 // so every one of them goes through SexyLE* on the way in.
 #include "misc/SexyEndian.h"
 #include "misc/PlatformIoLock.h"
+#include "misc/LoadingLabel.h"
 #ifdef PS2_PLATFORM
 #include "Ps2AssetIndex.h"
 #include "platform/ps2/Ps2BigArena.h" // big pak records buffer in the reserved arena
@@ -41,7 +42,14 @@ static FILE* WiiGetSharedPakHandle(PakCollection* theCollection, const char* the
 	static std::map<PakCollection*, FILE*> sPakHandles;
 	FILE*& aFP = sPakHandles[theCollection];
 	if (aFP == NULL)
+	{
 		aFP = fcaseopen(thePath, "rb");
+		// newlib only reads straight into the caller's memory on an unbuffered
+		// stream; otherwise a big fread is chopped into stdio-buffer-sized device
+		// requests (1KB on PS2). Every read on this handle is already a block.
+		if (aFP != NULL)
+			setvbuf(aFP, NULL, _IONBF, 0);
+	}
 	return aFP;
 }
 #endif
@@ -109,10 +117,61 @@ static FILE* Ps2GetSharedPakHandle(PakCollection* theCollection, const char* the
 	PlatformIoLockAcquire();
 	FILE*& aFP = sPakHandles[theCollection];
 	if (aFP == NULL)
+	{
 		aFP = fcaseopen(thePath, "rb");
+		// newlib only reads straight into the caller's memory on an unbuffered
+		// stream; otherwise a big fread is chopped into stdio-buffer-sized device
+		// requests (1KB on PS2). Every read on this handle is already a block.
+		if (aFP != NULL)
+			setvbuf(aFP, NULL, _IONBF, 0);
+	}
 	FILE* aResult = aFP;
 	PlatformIoLockRelease();
 	return aResult;
+}
+#endif
+
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+// Reads a record through the shared handle; the caller holds its lock. Most records
+// are 1-2 KB and each one costs a seek and up to three USB commands, so when they are
+// asked for in pak order (tools/pak_order.txt) this reads a block of them at once.
+static size_t ReadPakRecord(PakCollection* theCollection, FILE* theFP, int theStart, unsigned char* theDest, int theSize)
+{
+	static unsigned char sBlock[32 * 1024] __attribute__((aligned(64)));
+	static PakCollection* sBlockOwner = NULL;
+	static int sBlockStart = 0;
+	static int sBlockEnd = 0;
+	static int sLastEnd = 0;
+
+	const int anEnd = theStart + theSize;
+	const bool isNear = theStart >= sLastEnd && theStart - sLastEnd <= 16 * 1024;
+	sLastEnd = anEnd;
+	if (theSize > (int)sizeof(sBlock) / 2)
+	{
+		fseek(theFP, theStart, SEEK_SET);
+#ifdef PS2_PLATFORM
+		return Ps2ChunkedFRead(theDest, (size_t)theSize, theFP, false);
+#else
+		return fread(theDest, 1, (size_t)theSize, theFP);
+#endif
+	}
+
+	if (sBlockOwner != theCollection || theStart < sBlockStart || anEnd > sBlockEnd)
+	{
+		const int aStart = theStart & ~511;
+		int aWant = sizeof(sBlock);
+		if (!isNear)
+			aWant = std::max(4096, (anEnd - aStart + 511) & ~511);
+		sBlockOwner = NULL;
+		if (fseek(theFP, aStart, SEEK_SET) != 0)
+			return 0;
+		sBlockStart = aStart;
+		sBlockEnd = aStart + (int)fread(sBlock, 1, (size_t)aWant, theFP);
+		sBlockOwner = theCollection;
+	}
+	const int aGot = std::max(0, std::min(anEnd, sBlockEnd) - theStart);
+	memcpy(theDest, sBlock + (theStart - sBlockStart), aGot);
+	return (size_t)aGot;
 }
 #endif
 
@@ -195,6 +254,8 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 	// FOpen() can open a private file handle for concurrent-safe reads.
 	FILE* f = fcaseopen(theFileName.c_str(), "rb");
 	if (!f) return false;
+	// The directory is thousands of tiny reads; newlib would default to 1KB requests.
+	setvbuf(f, NULL, _IOFBF, 32 * 1024);
 
 	// Helper: read + XOR-decrypt a block from the file.
 	auto xread = [f](void* dst, size_t sz) -> bool {
@@ -424,9 +485,38 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 #endif
 }
 
+bool PakInterface::FExists(const char* theFileName)
+{
+	char anUpperName[256];
+	FixFileName(theFileName, anUpperName);
+	if (mPakRecordMap.find(anUpperName) != mPakRecordMap.end())
+		return true;
+	PFILE* aFile = FOpen(theFileName, "rb");
+	if (aFile == NULL)
+		return false;
+	FClose(aFile);
+	return true;
+}
+
+bool PakInterface::GetImageDims(const char* theFileName, int& theWidth, int& theHeight)
+{
+	char anUpperName[256];
+	FixFileName(theFileName, anUpperName);
+	PakRecordMap::iterator anItr = mPakRecordMap.find(anUpperName);
+	// Real file times start with 0x01.
+	if (anItr == mPakRecordMap.end() || ((uint64_t)anItr->second.mFileTime >> 48) != 0xD1E5)
+		return false;
+	theWidth = (int)((anItr->second.mFileTime >> 16) & 0xFFFF);
+	theHeight = (int)(anItr->second.mFileTime & 0xFFFF);
+	return true;
+}
+
 //0x5D85C0
 PFILE* PakInterface::FOpen(const char* theFileName, const char* anAccess)
 {
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+	LoadingLabelTick();
+#endif
 	if ((strcasecmp(anAccess, "r") == 0) || (strcasecmp(anAccess, "rb") == 0) || (strcasecmp(anAccess, "rt") == 0))
 	{
 		char anUpperName[256];
@@ -519,8 +609,7 @@ PFILE* PakInterface::FOpen(const char* theFileName, const char* anAccess)
 				if (f != NULL)
 				{
 					PlatformIoLockAcquire();
-					fseek(f, anItr->second.mStartPos, SEEK_SET);
-					size_t aRead = Ps2ChunkedFRead(aBuffer, (size_t)aSize, f, false);
+					size_t aRead = ReadPakRecord(anItr->second.mCollection, f, anItr->second.mStartPos, aBuffer, aSize);
 					for (size_t i = 0; i < aRead; i++)
 						aBuffer[i] ^= 0xF7;
 					aPFP->mBuffer = aBuffer;
@@ -563,10 +652,7 @@ PFILE* PakInterface::FOpen(const char* theFileName, const char* anAccess)
 					anItr->second.mCollection->mPakPath.c_str());
 				size_t aRead = 0;
 				if (f != NULL)
-				{
-					fseek(f, anItr->second.mStartPos, SEEK_SET);
-					aRead = fread(aBuffer, 1, (size_t)aSize, f);
-				}
+					aRead = ReadPakRecord(anItr->second.mCollection, f, anItr->second.mStartPos, aBuffer, aSize);
 				pthread_mutex_unlock(&sWiiPakHandleMutex);
 
 				// Decrypt outside the lock: it is CPU work on a private buffer,

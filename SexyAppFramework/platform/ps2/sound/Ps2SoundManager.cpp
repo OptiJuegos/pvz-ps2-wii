@@ -4,6 +4,7 @@
 #include "../Ps2PvzServices.h"
 #include "../Ps2IoLock.h"
 #include "paklib/PakInterface.h"
+#include "sound/module/ModuleMusic.h"
 
 #include <kernel.h>
 #include <audsrv.h>
@@ -17,7 +18,13 @@
 // STB_VORBIS_SDL is not defined). Pull in the implementation here only.
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_MAX_CHANNELS 2
+// Opening a file fills tables with thousands of these, and the EE does doubles in
+// software.
+#define sin(x) sinf((float)(x))
+#define cos(x) cosf((float)(x))
 #include "../../../sound/SDL-Mixer-X/src/codecs/stb_vorbis/stb_vorbis.h"
+#undef sin
+#undef cos
 
 using namespace Sexy;
 
@@ -131,6 +138,7 @@ static void Ps2CheckAudioGuards(const char* theWhere)
 
 static stb_vorbis*       s_musVorbis = NULL;
 static unsigned char*    s_musData = NULL;
+static ModuleMusic*      s_musModule = NULL; // plays instead of s_musVorbis when set
 static volatile int      s_musActive = 0;    // owned by the mixer once set
 static volatile int      s_musStopReq = 0;
 static volatile int      s_musPaused = 0;
@@ -162,6 +170,16 @@ static void Ps2MusicMixInto(int* acc)
     __asm__ __volatile__("" ::: "memory");
 
     const int vol = (s_musVolFix * s_musMasterFix) >> 12;
+    if (s_musModule)
+    {
+        static int s_moduleAcc[PS2_MIX_CHUNK * 2];
+        memset(s_moduleAcc, 0, sizeof(s_moduleAcc));
+        s_musModule->Render(s_moduleAcc, PS2_MIX_CHUNK);
+        for (int i = 0; i < PS2_MIX_CHUNK * 2; i++)
+            acc[i] += (s_moduleAcc[i] * vol) >> 12;
+        return;
+    }
+
     for (int i = 0; i < PS2_MIX_CHUNK; i++)
     {
         // Refill the rolling decode buffer when the cursor runs off its end.
@@ -213,6 +231,90 @@ static void Ps2MusicMixInto(int* acc)
         acc[i * 2 + 1] += (r * vol) >> 12;
         s_musBufPos += s_musStep;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Sound effects: 4-bit ADPCM, decoded while mixing
+// ---------------------------------------------------------------------------
+
+// In a malloc'd buffer, or null.
+static unsigned char* Ps2EncodeAdpcm(const short* thePcm, int theCount)
+{
+    unsigned char* aData = (unsigned char*)calloc((theCount + 1) / 2, 1);
+    if (!aData)
+        return NULL;
+    AdpcmState aState;
+    for (int i = 0; i < theCount; i++)
+    {
+        int aDiff = thePcm[i] - aState.mPredictor;
+        int aNibble = 0;
+        if (aDiff < 0)
+        {
+            aDiff = -aDiff;
+            aNibble = 8;
+        }
+        // The largest of the eight moves that is nearer than the one before it.
+        const uint16_t* aMoves = &gAdpcmTables.mDelta[aState.mIndex * 8];
+        int aMove = 0;
+        while (aMove < 7 && aDiff * 2 > aMoves[aMove] + aMoves[aMove + 1])
+            aMove++;
+        aNibble |= aMove;
+        aState.Decode(aNibble);
+        aData[i >> 1] |= (unsigned char)(aNibble << ((i & 1) * 4));
+    }
+    return aData;
+}
+
+static inline int Ps2DecodeAt(const unsigned char* theData, int thePos, AdpcmState& theState)
+{
+    return theState.Decode((theData[thePos >> 1] >> ((thePos & 1) * 4)) & 15);
+}
+
+static void Ps2RewindVoice(Ps2Voice& theVoice)
+{
+    AdpcmState aState;
+    theVoice.mPos = 0;
+    theVoice.mCurrent = Ps2DecodeAt(theVoice.mData, 0, aState);
+    theVoice.mNext = theVoice.mNumSamples > 1 ? Ps2DecodeAt(theVoice.mData, 1, aState) : theVoice.mCurrent;
+    theVoice.mPredictor = aState.mPredictor;
+    theVoice.mStepIndex = aState.mIndex;
+}
+
+// Adds one chunk of the voice to acc, and stops it at the end of its sound.
+static void Ps2MixVoice(Ps2Voice& voice, int* acc, int volL, int volR)
+{
+    const unsigned int step = voice.mStep;
+    AdpcmState aState;
+    aState.mPredictor = voice.mPredictor;
+    aState.mIndex = voice.mStepIndex;
+    for (int i = 0; i < PS2_MIX_CHUNK; i++)
+    {
+        for (; voice.mFrac >= 65536; voice.mFrac -= 65536)
+        {
+            if (++voice.mPos >= voice.mNumSamples)
+            {
+                if (!voice.mLooping)
+                {
+                    voice.mActive = 0;
+                    return;
+                }
+                Ps2RewindVoice(voice);
+                aState.mPredictor = voice.mPredictor;
+                aState.mIndex = voice.mStepIndex;
+                continue;
+            }
+            voice.mCurrent = voice.mNext;
+            if (voice.mPos + 1 < voice.mNumSamples)
+                voice.mNext = Ps2DecodeAt(voice.mData, voice.mPos + 1, aState);
+        }
+        // Linear interpolation between neighbouring samples.
+        const int s = voice.mCurrent + (((voice.mNext - voice.mCurrent) * (int)(voice.mFrac >> 8)) >> 8);
+        acc[i * 2 + 0] += (s * volL) >> 12;
+        acc[i * 2 + 1] += (s * volR) >> 12;
+        voice.mFrac += step;
+    }
+    voice.mPredictor = aState.mPredictor;
+    voice.mStepIndex = aState.mIndex;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,36 +391,7 @@ static void Ps2MixerThread(void*)
             // Don't let the compiler hoist the field reads above the volatile
             // mActive check (pairs with the publish barrier in StartVoice).
             __asm__ __volatile__("" ::: "memory");
-            const short* data = voice.mData;
-            const unsigned long long end = (unsigned long long)voice.mNumSamples << 16;
-            unsigned long long pos = voice.mPos;
-            const unsigned int step = voice.mStep;
-            const int volL = (voice.mVolL * master) >> 12;
-            const int volR = (voice.mVolR * master) >> 12;
-
-            for (int i = 0; i < PS2_MIX_CHUNK; i++)
-            {
-                if (pos >= end)
-                {
-                    if (!voice.mLooping || voice.mNumSamples <= 0)
-                    {
-                        voice.mActive = 0;
-                        break;
-                    }
-                    pos -= end;
-                }
-                // Linear interpolation between neighbouring samples.
-                unsigned int idx = (unsigned int)(pos >> 16);
-                int frac = (pos >> 8) & 0xFF;
-                int s0 = data[idx];
-                int s1 = (idx + 1 < (unsigned int)voice.mNumSamples) ? data[idx + 1] : s0;
-                int s = s0 + (((s1 - s0) * frac) >> 8);
-
-                s_acc[i * 2 + 0] += (s * volL) >> 12;
-                s_acc[i * 2 + 1] += (s * volR) >> 12;
-                pos += step;
-            }
-            voice.mPos = pos;
+            Ps2MixVoice(voice, s_acc, (voice.mVolL * master) >> 12, (voice.mVolR * master) >> 12);
         }
 
         Ps2MusicMixInto(s_acc);
@@ -344,13 +417,13 @@ static void Ps2MixerThread(void*)
     ExitThread();
 }
 
-// Ask every voice reading thePCM to stop and wait until the mixer drops it.
+// Ask every voice reading theData to stop and wait until the mixer drops it.
 // The wait must block (usleep) instead of spinning: EE threads have no time
 // slicing, so a tight loop on the main thread starves the mixer and mActive
 // never clears (observed as a hard freeze in the first PurgeSounds call).
 // Bounded so a wedged mixer can't hang the game; returns false in that case
 // and the caller must leak the buffer instead of freeing it under the mixer.
-static bool Ps2StopVoicesReading(const short* thePCM)
+static bool Ps2StopVoicesReading(const unsigned char* theData)
 {
     if (s_mixerLoadPause && s_mixerParked)
     {
@@ -358,7 +431,7 @@ static bool Ps2StopVoicesReading(const short* thePCM)
         // raised, so it can't resume mid-loop: clear directly instead of
         // waiting on a handshake the parked mixer would never answer.
         for (int v = 0; v < PS2_NUM_VOICES; v++)
-            if (s_voices[v].mData == thePCM)
+            if (s_voices[v].mData == theData)
                 s_voices[v].mActive = 0;
         return true;
     }
@@ -366,7 +439,7 @@ static bool Ps2StopVoicesReading(const short* thePCM)
     bool anyActive = false;
     for (int v = 0; v < PS2_NUM_VOICES; v++)
     {
-        if (s_voices[v].mData == thePCM && s_voices[v].mActive)
+        if (s_voices[v].mData == theData && s_voices[v].mActive)
         {
             s_voices[v].mStopRequest = 1;
             anyActive = true;
@@ -379,7 +452,7 @@ static bool Ps2StopVoicesReading(const short* thePCM)
     {
         bool stillActive = false;
         for (int v = 0; v < PS2_NUM_VOICES; v++)
-            if (s_voices[v].mData == thePCM && s_voices[v].mActive)
+            if (s_voices[v].mData == theData && s_voices[v].mActive)
                 stillActive = true;
         if (!stillActive)
             return true;
@@ -517,8 +590,12 @@ void Sexy::Ps2MusicStop()
         printf("[PS2] music: stop timed out, leaking stream\n");
         s_musVorbis = NULL;
         s_musData = NULL;
+        s_musModule = NULL;
         return;
     }
+
+    delete s_musModule;
+    s_musModule = NULL;
 
     if (s_musVorbis)
     {
@@ -571,6 +648,29 @@ bool Sexy::Ps2MusicPlay(unsigned char* theOggData, int theSize, bool theLoop)
     return true;
 }
 
+bool Sexy::Ps2MusicPlayModule(ModuleMusic* theModule)
+{
+    if (!s_mixerRun || theModule == NULL)
+    {
+        delete theModule;
+        return false;
+    }
+
+    Ps2MusicStop();
+    theModule->Start(PS2_MIX_RATE);
+    s_musModule = theModule;
+    s_musPaused = 0;
+    s_musVolFix = PS2_VOL_ONE;
+    __asm__ __volatile__("" ::: "memory");
+    s_musActive = 1; // publish last
+    return true;
+}
+
+ModuleMusic* Sexy::Ps2MusicGetModule()
+{
+    return s_musModule;
+}
+
 void Sexy::Ps2MusicSetPaused(bool thePaused)
 {
     s_musPaused = thePaused ? 1 : 0;
@@ -615,6 +715,14 @@ static short* Ps2ResampleToMix(const short* src, int srcSamples, int channels, i
     short* dst = (short*)malloc(dstSamples * sizeof(short));
     if (!dst)
         return NULL;
+
+    if (rate == PS2_MIX_RATE)
+    {
+        for (int i = 0; i < dstSamples; i++)
+            dst[i] = channels == 1 ? src[i] : (short)(((int)src[i * 2] + src[i * 2 + 1]) >> 1);
+        *outSamples = dstSamples;
+        return dst;
+    }
 
     for (int i = 0; i < dstSamples; i++)
     {
@@ -794,7 +902,7 @@ void Ps2SoundManager::ReapDeadInstances()
 
 int Ps2SoundManager::StartVoice(const Ps2Sample& theSample, unsigned int theStep, int theVolL, int theVolR, bool looping, int& theSerialOut)
 {
-    if (!mInitialized || theSample.mPCM == NULL || theSample.mNumSamples <= 0)
+    if (!mInitialized || theSample.mAdpcm == NULL || theSample.mNumSamples <= 0)
         return -1;
 
     Ps2CheckAudioGuards("StartVoice");
@@ -806,9 +914,10 @@ int Ps2SoundManager::StartVoice(const Ps2Sample& theSample, unsigned int theStep
             continue;
 
         voice.mStopRequest = 0;
-        voice.mData = theSample.mPCM;
+        voice.mData = theSample.mAdpcm;
         voice.mNumSamples = theSample.mNumSamples;
-        voice.mPos = 0;
+        voice.mFrac = 0;
+        Ps2RewindVoice(voice);
         voice.mStep = theStep;
         voice.mVolL = theVolL;
         voice.mVolR = theVolR;
@@ -861,7 +970,7 @@ bool Ps2SoundManager::EnsureSampleLoaded(unsigned int theSfxID)
 
 bool Ps2SoundManager::EnsureSampleLoadedLocked(unsigned int theSfxID)
 {
-    if (mSamples[theSfxID].mPCM != NULL)
+    if (mSamples[theSfxID].mAdpcm != NULL)
         return true;
     if (!mInitialized || mSourceFileNames[theSfxID].empty())
         return false;
@@ -908,9 +1017,11 @@ bool Ps2SoundManager::EnsureSampleLoadedLocked(unsigned int theSfxID)
 
         delete[] aData;
 
-        if (pcm)
+        unsigned char* adpcm = pcm ? Ps2EncodeAdpcm(pcm, numSamples) : NULL;
+        free(pcm);
+        if (adpcm)
         {
-            mSamples[theSfxID].mPCM = pcm;
+            mSamples[theSfxID].mAdpcm = adpcm;
             mSamples[theSfxID].mNumSamples = numSamples;
             return true;
         }
@@ -950,12 +1061,12 @@ void Ps2SoundManager::ReleaseSound(unsigned int theSfxID)
         return;
 
     Ps2IoLockAcquire();
-    if (mSamples[theSfxID].mPCM != NULL)
+    if (mSamples[theSfxID].mAdpcm != NULL)
     {
         // Kill any voice still reading this buffer before freeing it.
-        if (Ps2StopVoicesReading(mSamples[theSfxID].mPCM))
-            free(mSamples[theSfxID].mPCM);
-        mSamples[theSfxID].mPCM = NULL;
+        if (Ps2StopVoicesReading(mSamples[theSfxID].mAdpcm))
+            free(mSamples[theSfxID].mAdpcm);
+        mSamples[theSfxID].mAdpcm = NULL;
         mSamples[theSfxID].mNumSamples = 0;
     }
     mSourceFileNames[theSfxID].clear();
@@ -1035,14 +1146,14 @@ void Ps2SoundManager::PurgeSounds()
     int aPurged = 0;
     for (int i = 0; i < MAX_SOURCE_SOUNDS; i++)
     {
-        if (mSamples[i].mPCM == NULL)
+        if (mSamples[i].mAdpcm == NULL)
             continue;
 
         // Voices were already asked to stop above; this just waits (usually
         // zero or one mixer chunk in total across the whole purge).
-        if (Ps2StopVoicesReading(mSamples[i].mPCM))
-            free(mSamples[i].mPCM);
-        mSamples[i].mPCM = NULL;
+        if (Ps2StopVoicesReading(mSamples[i].mAdpcm))
+            free(mSamples[i].mAdpcm);
+        mSamples[i].mAdpcm = NULL;
         mSamples[i].mNumSamples = 0;
         // mSourceFileNames stays: the sample re-decodes on the next play.
         aPurged++;
@@ -1087,7 +1198,7 @@ void Ps2SoundManager::StopAllSounds()
 int Ps2SoundManager::GetFreeSoundId()
 {
     for (int i = 0; i < MAX_SOURCE_SOUNDS; i++)
-        if (mSamples[i].mPCM == NULL && mSourceFileNames[i].empty())
+        if (mSamples[i].mAdpcm == NULL && mSourceFileNames[i].empty())
             return i;
     return -1;
 }
@@ -1096,7 +1207,7 @@ int Ps2SoundManager::GetNumSounds()
 {
     int count = 0;
     for (int i = 0; i < MAX_SOURCE_SOUNDS; i++)
-        if (mSamples[i].mPCM != NULL)
+        if (mSamples[i].mAdpcm != NULL)
             count++;
     return count;
 }

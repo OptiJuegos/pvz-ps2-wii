@@ -94,6 +94,7 @@ public:
 public:
 	FontData();
 	virtual ~FontData();
+	void					FreeDefines();
 
 	void					Ref();
 	void					DeRef();

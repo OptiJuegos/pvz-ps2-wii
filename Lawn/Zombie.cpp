@@ -4164,10 +4164,9 @@ Plant* Zombie::IsStandingOnSpikeweed()
 
     Rect aZombieRect = GetZombieRect();
 
-    Plant* aPlant = nullptr;
-    while (mBoard->IteratePlants(aPlant))
+    for (Plant* aPlant : mBoard->GetPlantsInRow(mRow))
     {
-        if (aPlant->mRow == mRow && aPlant->IsSpiky() && !aPlant->NotOnGround() && (!mOnHighGround || aPlant->IsOnHighGround()))
+        if (aPlant->IsSpiky() && !aPlant->NotOnGround() && (!mOnHighGround || aPlant->IsOnHighGround()))
         {
             Rect aPlantAttackRect = aPlant->GetPlantAttackRect(PlantWeapon::WEAPON_PRIMARY);
             if (GetRectOverlap(aPlantAttackRect, aZombieRect) > 0)
@@ -6408,16 +6407,12 @@ Plant* Zombie::FindPlantTarget(ZombieAttackType theAttackType)
 {
     Rect aAttackRect = GetZombieAttackRect();
 
-    Plant* aPlant = nullptr;
-    while (mBoard->IteratePlants(aPlant))
+    for (Plant* aPlant : mBoard->GetPlantsInRow(mRow))
     {
-        if (aPlant->mRow == mRow)
+        Rect aPlantRect = aPlant->GetPlantRect();
+        if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType))
         {
-            Rect aPlantRect = aPlant->GetPlantRect();
-            if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType))
-            {
-                return aPlant;
-            }
+            return aPlant;
         }
     }
 
@@ -6430,9 +6425,26 @@ Zombie* Zombie::FindZombieTarget()
     if (mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING)
         return nullptr;
 
+    // Zombies only fight hypnotized ones, and there are usually none. Look for them
+    // once per update rather than once per zombie, which made hordes quadratic.
+    static Board* sCheckedBoard = nullptr;
+    static int sCheckedCounter = 0;
+    static bool sAnyMindControlled = false;
+    Zombie* aZombie = nullptr;
+    if (sCheckedBoard != mBoard || sCheckedCounter != mBoard->mMainCounter)
+    {
+        sCheckedBoard = mBoard;
+        sCheckedCounter = mBoard->mMainCounter;
+        sAnyMindControlled = false;
+        while (!sAnyMindControlled && mBoard->IterateZombies(aZombie))
+            sAnyMindControlled = aZombie->mMindControlled;
+    }
+    if (!mMindControlled && !sAnyMindControlled)
+        return nullptr;
+
     Rect aAttackRect = GetZombieAttackRect();
 
-    Zombie* aZombie = nullptr;
+    aZombie = nullptr;
     while (mBoard->IterateZombies(aZombie))
     {
         if (mMindControlled != aZombie->mMindControlled && 
@@ -6543,17 +6555,13 @@ void Zombie::CheckSquish(ZombieAttackType theAttackType)
 {
     Rect aAttackRect = GetZombieAttackRect();
 
-    Plant* aPlant = nullptr;
-    while (mBoard->IteratePlants(aPlant))
+    for (Plant* aPlant : mBoard->GetPlantsInRow(mRow))
     {
-        if (aPlant->mRow == mRow)
+        Rect aPlantRect = aPlant->GetPlantRect();
+        if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType) && !aPlant->IsSpiky())
         {
-            Rect aPlantRect = aPlant->GetPlantRect();
-            if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType) && !aPlant->IsSpiky())
-            {
-                SquishAllInSquare(aPlant->mPlantCol, aPlant->mRow, theAttackType);
-                break;
-            }
+            SquishAllInSquare(aPlant->mPlantCol, aPlant->mRow, theAttackType);
+            break;
         }
     }
 
@@ -6674,7 +6682,7 @@ void Zombie::UpdateAnimSpeed()
         else if (aBodyReanim->TrackExists("_ground"))
         {
             ReanimatorTrack* aTrack = &aBodyReanim->mDefinition->mTracks.tracks[aBodyReanim->FindTrackIndex("_ground")];
-            float aDistance = aTrack->mTransforms.mTransforms[aBodyReanim->mFrameStart + aBodyReanim->mFrameCount - 1].mTransX - aTrack->mTransforms.mTransforms[aBodyReanim->mFrameStart].mTransX;
+            float aDistance = aTrack->mTransforms[aBodyReanim->mFrameStart + aBodyReanim->mFrameCount - 1].mTransX - aTrack->mTransforms[aBodyReanim->mFrameStart].mTransX;
             if (aDistance >= 1e-6f)
             {
                 float aOneOverSpeed = aBodyReanim->mFrameCount / aDistance;
@@ -8460,6 +8468,9 @@ bool Zombie::IsTangleKelpTarget()
 {
     if (mZombieHeight == ZombieHeight::HEIGHT_DRAGGED_UNDER)
         return true;
+    // Tangle kelp only grows on water.
+    if (!mBoard->StageHasPool())
+        return false;
 
     Plant* aPlant = nullptr;
     while (mBoard->IteratePlants(aPlant))
@@ -10647,6 +10658,10 @@ void Zombie::PreloadZombieResources(ZombieType theZombieType)
             const ZombieDefinition& aDef = GetZombieDefinition(gBossZombieList[i]);
             ReanimatorEnsureDefinitionLoaded(aDef.mReanimationType, true);
         }
+#ifdef LOW_MEMORY
+        ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_IMP, true);
+        ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_BUNGEE, true);
+#endif
     }
     else if (theZombieType == ZombieType::ZOMBIE_DANCER)
     {

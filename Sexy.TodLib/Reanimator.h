@@ -37,9 +37,33 @@ enum ReanimFlags
     REANIM_FAST_DRAW_IN_SW_MODE
 };
 
+// Per-frame transforms of one track. On consoles mData is one packed block (see
+// ReanimatorPackedTrack below) and frames are decoded on access. The .compiled
+// files check sizeof(ReanimatorTrack), so no member can be added here.
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+struct ReanimatorRefs
+{
+    Image*                          mImage;
+    _Font*                          mFont;
+    const char*                     mText;
+};
+typedef ReanimatorTransform         ReanimatorFrame;    // decoded copy
+#else
+typedef ReanimatorTransform         ReanimatorRefs;
+typedef ReanimatorTransform&        ReanimatorFrame;
+#endif
+
 struct ReanimatorTransformArray {
-    ReanimatorTransform* mTransforms;
+    void* mData;
     int count;
+
+    inline ReanimatorFrame operator[](int theFrame) const;
+    inline bool IsBlank(int theFrame) const;
+    // Image/font/text of a frame. Shared between frames on consoles, so code that
+    // rewrites all of them must walk Ref(0..RefCount()), which visits each once.
+    inline ReanimatorRefs& RefsAt(int theFrame) const;
+    inline int RefCount() const;
+    inline ReanimatorRefs& Ref(int theIndex) const;
 };
 
 class ReanimatorTrack
@@ -93,6 +117,9 @@ extern ReanimationParams* gReanimationParamArray;   //[0x6A9EF0]
 inline void                         ReanimationFillInMissingData(float& thePrev, float& theValue);
 inline void                         ReanimationFillInMissingData(void*& thePrev, void*& theValue);
 bool                                ReanimationLoadDefinition(const SexyString& theFileName, ReanimatorDefinition* theDefinition);
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+void                                ReanimatorFinishTrack(ReanimatorTrack* theTrack);
+#endif
 void                                ReanimationFreeDefinition(ReanimatorDefinition* theDefinition);
 void _cdecl	                        ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsPreloading);
 void                                ReanimatorLoadDefinitions(ReanimationParams* theReanimationParamArray, int theReanimationParamArraySize);
@@ -159,6 +186,64 @@ public:
 public:
     ReanimatorTransform();
 };
+
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+struct ReanimatorPackedTransform
+{
+    short                           mTransX, mTransY;       // in mTransUnit
+    short                           mSkewX, mSkewY;         // in mSkewUnit
+    short                           mScaleX, mScaleY;       // in mScaleUnit
+    signed char                     mFrame;                 // 0 or -1 (blank)
+    unsigned char                   mAlpha;                 // in 1/100
+    unsigned short                  mRef;
+};
+
+// Followed in the same block by the refs, one packed transform per run of
+// identical consecutive frames, and a uint16 run index per frame.
+struct ReanimatorPackedTrack
+{
+    float                           mTransUnit;
+    float                           mSkewUnit;
+    float                           mScaleUnit;
+    int                             mRefCount;
+    int                             mRunCount;
+
+    ReanimatorRefs*                 Refs() { return (ReanimatorRefs*)(this + 1); }
+    ReanimatorPackedTransform*      Runs() { return (ReanimatorPackedTransform*)(Refs() + mRefCount); }
+    unsigned short*                 RunIndex() { return (unsigned short*)(Runs() + mRunCount); }
+    ReanimatorPackedTransform&      At(int theFrame) { return Runs()[RunIndex()[theFrame]]; }
+};
+
+inline ReanimatorFrame ReanimatorTransformArray::operator[](int theFrame) const
+{
+    ReanimatorPackedTrack* aTrack = (ReanimatorPackedTrack*)mData;
+    const ReanimatorPackedTransform& aPacked = aTrack->At(theFrame);
+    const ReanimatorRefs& aRefs = aTrack->Refs()[aPacked.mRef];
+    ReanimatorTransform aResult;
+    aResult.mTransX = aPacked.mTransX * aTrack->mTransUnit;
+    aResult.mTransY = aPacked.mTransY * aTrack->mTransUnit;
+    aResult.mSkewX = aPacked.mSkewX * aTrack->mSkewUnit;
+    aResult.mSkewY = aPacked.mSkewY * aTrack->mSkewUnit;
+    aResult.mScaleX = aPacked.mScaleX * aTrack->mScaleUnit;
+    aResult.mScaleY = aPacked.mScaleY * aTrack->mScaleUnit;
+    aResult.mFrame = aPacked.mFrame;
+    aResult.mAlpha = aPacked.mAlpha * 0.01f;
+    aResult.mImage = aRefs.mImage;
+    aResult.mFont = aRefs.mFont;
+    aResult.mText = aRefs.mText;
+    return aResult;
+}
+inline bool ReanimatorTransformArray::IsBlank(int theFrame) const { return ((ReanimatorPackedTrack*)mData)->At(theFrame).mFrame < 0; }
+inline ReanimatorRefs& ReanimatorTransformArray::RefsAt(int theFrame) const { return Ref(((ReanimatorPackedTrack*)mData)->At(theFrame).mRef); }
+inline int ReanimatorTransformArray::RefCount() const { return count > 0 ? ((ReanimatorPackedTrack*)mData)->mRefCount : 0; }
+inline ReanimatorRefs& ReanimatorTransformArray::Ref(int theIndex) const { return ((ReanimatorPackedTrack*)mData)->Refs()[theIndex]; }
+#else
+inline ReanimatorFrame ReanimatorTransformArray::operator[](int theFrame) const { return ((ReanimatorTransform*)mData)[theFrame]; }
+inline bool ReanimatorTransformArray::IsBlank(int theFrame) const { return (*this)[theFrame].mFrame < 0.0f; }
+inline ReanimatorRefs& ReanimatorTransformArray::RefsAt(int theFrame) const { return (*this)[theFrame]; }
+inline int ReanimatorTransformArray::RefCount() const { return count; }
+inline ReanimatorRefs& ReanimatorTransformArray::Ref(int theIndex) const { return (*this)[theIndex]; }
+#endif
 
 class ReanimatorTrackInstance
 {
@@ -278,6 +363,9 @@ public:
 
 void                                ReanimationCreateAtlas(ReanimatorDefinition* theDefinition, ReanimationType theReanimationType);
 void                                ReanimationPreload(ReanimationType theReanimationType);
+#ifdef LOW_MEMORY
+void                                ReanimationPreloadLooseImages(ReanimationType theReanimationType);
+#endif
 void                                BlendTransform(ReanimatorTransform* theResult, const ReanimatorTransform& theTransform1, const ReanimatorTransform& theTransform2, float theBlendFactor);
 
 #endif

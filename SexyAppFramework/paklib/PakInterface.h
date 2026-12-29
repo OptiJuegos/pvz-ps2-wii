@@ -111,6 +111,10 @@ public:
 	~PakInterface();
 
 	bool					AddPakFile(const std::string& theFileName);
+	bool					FExists(const char* theFileName);
+	// Of an image in the pak, without reading it. Only paks made by
+	// tools/build_pak.py know them.
+	bool					GetImageDims(const char* theFileName, int& theWidth, int& theHeight);
 	PFILE*					FOpen(const char* theFileName, const char* theAccess);
 	int						FClose(PFILE* theFile);
 	int						FSeek(PFILE* theFile, long theOffset, int theOrigin);

@@ -27,14 +27,6 @@ static bool gTextureSizeMustBePow2;
 static int MAX_TEXTURE_SIZE = PS2_GS_MAX_TEXTURE_SIZE;
 static bool gLinearFilter = false;
 
-#define PIECE_SCRATCH_PIXELS (PS2_GS_MAX_TEXTURE_SIZE*PS2_GS_MAX_TEXTURE_SIZE)
-static union
-{
-	uint32_t u32[PIECE_SCRATCH_PIXELS];
-	uint16_t u16[PIECE_SCRATCH_PIXELS];
-	uint8_t u8[PIECE_SCRATCH_PIXELS];
-} gPieceScratch;
-
 static void DrawVertexTriangle(Ps2GsTexture* texture, const Ps2Vertex& a, const Ps2Vertex& b, const Ps2Vertex& c)
 {
 	if (texture)
@@ -58,313 +50,36 @@ static void DrawVertexFan(const VertexList& vertices, Ps2GsTexture* texture)
 		DrawVertexTriangle(texture, vertices.mVerts[0], vertices.mVerts[i], vertices.mVerts[i + 1]);
 }
 
-static bool CopyImageToTexture8888(MemoryImage *theImage, int offx, int offy, int theWidth, int theHeight, int theDestPitch, int theDestHeight, bool rightPad, bool bottomPad, Ps2GsTexture* texture)
-{
-	if (theDestPitch * theDestHeight > PIECE_SCRATCH_PIXELS)
-		return false;
-	uint32_t *aDest = gPieceScratch.u32;
-
-#ifdef PS2_PLATFORM
-	if (theImage->mRGBBits != NULL)
-	{
-		uchar *srcRow = theImage->mRGBBits + (offy * theImage->GetWidth() + offx) * 3;
-		uint32_t *dstRow = aDest;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uchar *src = srcRow;
-			uint32_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-			{
-				uint32_t r = *src++;
-				uint32_t g = *src++;
-				uint32_t b = *src++;
-				*dst++ = 0xFF000000 | (r << 16) | (g << 8) | b;
-			}
-
-			if (rightPad)
-			{
-				const uint32_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth() * 3;
-			dstRow += theDestPitch;
-		}
-	}
-	else
-#endif
-	if (theImage->mColorTable == NULL)
-	{
-		uint32_t *aSrcBits = (uint32_t*)theImage->GetBits();
-		if (aSrcBits == NULL)
-			return false; // OOM during lazy expand; skip the piece instead of crashing
-		uint32_t *srcRow = aSrcBits + offy * theImage->GetWidth() + offx;
-		uint32_t *dstRow = aDest;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uint32_t *src = srcRow;
-			uint32_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-				*dst++ = *src++;
-
-			if (rightPad)
-			{
-				const uint32_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth();
-			dstRow += theDestPitch;
-		}
-	}
-	else // palette
-	{
-		uint8_t *srcRow = (uint8_t*)theImage->mColorIndices + offy * theImage->GetWidth() + offx;
-		uint32_t *dstRow = aDest;
-		uint32_t *palette = (uint32_t*)theImage->mColorTable;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uint8_t *src = srcRow;
-			uint32_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-				*dst++ = palette[*src++];
-
-			if (rightPad)
-			{
-				const uint32_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth();
-			dstRow += theDestPitch;
-		}
-	}
-
-	if (bottomPad)
-	{
-		for (int y = theHeight; y < theDestHeight; ++y)
-			memcpy(aDest + y * theDestPitch, aDest + (theHeight - 1) * theDestPitch,
-				theDestPitch * sizeof(uint32_t));
-	}
-
-	return Ps2GsTextureSetPixels(texture, aDest, theDestPitch, theDestHeight,
-		theDestPitch * (int)sizeof(uint32_t), PS2_SRC_BGRA8888);
-}
-
-static bool CopyImageToTexture4444(MemoryImage *theImage, int offx, int offy, int theWidth, int theHeight, int theDestPitch, int theDestHeight, bool rightPad, bool bottomPad, Ps2GsTexture* texture)
-{
-	if (theDestPitch * theDestHeight > PIECE_SCRATCH_PIXELS)
-		return false;
-	uint16_t *aDest = gPieceScratch.u16;
-
-	if (theImage->mColorTable == NULL)
-	{
-		uint32_t *aSrcBits = (uint32_t*)theImage->GetBits();
-		if (aSrcBits == NULL)
-			return false; // OOM during lazy expand; skip the piece instead of crashing
-		uint32_t *srcRow = aSrcBits + offy * theImage->GetWidth() + offx;
-		uint16_t *dstRow = aDest;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uint32_t *src = srcRow;
-			uint16_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-			{
-				uint32_t aPixel = *src++;
-				*dst++ = ((aPixel>>16)&0xF000) | ((aPixel>>12)&0x0F00) | ((aPixel>>8)&0x00F0) | ((aPixel>>4)&0x000F);
-			}
-
-			if (rightPad)
-			{
-				const uint16_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth();
-			dstRow += theDestPitch;
-		}
-	}
-	else // palette
-	{
-		uint8_t *srcRow = (uint8_t*)theImage->mColorIndices + offy * theImage->GetWidth() + offx;
-		uint16_t *dstRow = aDest;
-		uint32_t *palette = (uint32_t*)theImage->mColorTable;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uint8_t *src = srcRow;
-			uint16_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-			{
-				uint32_t aPixel = palette[*src++];
-				*dst++ = ((aPixel>>16)&0xF000) | ((aPixel>>12)&0x0F00) | ((aPixel>>8)&0x00F0) | ((aPixel>>4)&0x000F);
-			}
-
-			if (rightPad)
-			{
-				const uint16_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth();
-			dstRow += theDestPitch;
-		}
-	}
-
-	if (bottomPad)
-	{
-		for (int y = theHeight; y < theDestHeight; ++y)
-			memcpy(aDest + y * theDestPitch, aDest + (theHeight - 1) * theDestPitch,
-				theDestPitch * sizeof(uint16_t));
-	}
-
-	return Ps2GsTextureSetPixels(texture, aDest, theDestPitch, theDestHeight,
-		theDestPitch * (int)sizeof(uint16_t), PS2_SRC_BGRA4444_REV);
-}
-
-static bool CopyImageToTexture565(MemoryImage *theImage, int offx, int offy, int theWidth, int theHeight, int theDestPitch, int theDestHeight, bool rightPad, bool bottomPad, Ps2GsTexture* texture)
-{
-	if (theDestPitch * theDestHeight > PIECE_SCRATCH_PIXELS)
-		return false;
-	uint16_t *aDest = gPieceScratch.u16;
-
-	if (theImage->mColorTable == NULL)
-	{
-		uint32_t *aSrcBits = (uint32_t*)theImage->GetBits();
-		if (aSrcBits == NULL)
-			return false; // OOM during lazy expand; skip the piece instead of crashing
-		uint32_t *srcRow = aSrcBits + offy * theImage->GetWidth() + offx;
-		uint16_t *dstRow = aDest;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uint32_t *src = srcRow;
-			uint16_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-			{
-				uint32_t aPixel = *src++;
-				*dst++ = ((aPixel>>8)&0xF800) | ((aPixel>>5)&0x07E0) | ((aPixel>>3)&0x001F);
-			}
-
-			if (rightPad)
-			{
-				const uint16_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth();
-			dstRow += theDestPitch;
-		}
-	}
-	else
-	{
-		uint8_t *srcRow = (uint8_t*)theImage->mColorIndices + offy * theImage->GetWidth() + offx;
-		uint16_t *dstRow = aDest;
-		uint32_t *palette = (uint32_t*)theImage->mColorTable;
-
-		for(int y=0; y<theHeight; y++)
-		{
-			uint8_t *src = srcRow;
-			uint16_t *dst = dstRow;
-			for(int x=0; x<theWidth; x++)
-			{
-				uint32_t aPixel = palette[*src++];
-				*dst++ = ((aPixel>>8)&0xF800) | ((aPixel>>5)&0x07E0) | ((aPixel>>3)&0x001F);
-			}
-
-			if (rightPad)
-			{
-				const uint16_t edge = *(dst - 1);
-				while (dst < dstRow + theDestPitch)
-					*dst++ = edge;
-			}
-
-			srcRow += theImage->GetWidth();
-			dstRow += theDestPitch;
-		}
-	}
-
-	if (bottomPad)
-	{
-		for (int y = theHeight; y < theDestHeight; ++y)
-			memcpy(aDest + y * theDestPitch, aDest + (theHeight - 1) * theDestPitch,
-				theDestPitch * sizeof(uint16_t));
-	}
-
-	return Ps2GsTextureSetPixels(texture, aDest, theDestPitch, theDestHeight,
-		theDestPitch * (int)sizeof(uint16_t), PS2_SRC_RGB565);
-}
-
-static bool CopyImageToTexturePalette8(MemoryImage *theImage, int offx, int offy, int theWidth, int theHeight, int theDestPitch, int theDestHeight, bool rightPad, bool bottomPad, Ps2GsTexture* texture)
-{
-	if (theImage->mColorIndices == NULL || theImage->mColorTable == NULL)
-		return false;
-
-	uint8_t *src = (uint8_t*)theImage->mColorIndices + offy * theImage->GetWidth() + offx;
-	uint8_t *uploadIndices = src;
-	int uploadPitch = theImage->GetWidth();
-	uint8_t *padded = NULL;
-
-	if (rightPad || bottomPad || theWidth != theDestPitch || theHeight != theDestHeight)
-	{
-		if (theDestPitch * theDestHeight > PIECE_SCRATCH_PIXELS)
-			return false;
-		padded = gPieceScratch.u8;
-
-		for (int y = 0; y < theHeight; y++)
-		{
-			uint8_t *dst = padded + y * theDestPitch;
-			memcpy(dst, src + y * theImage->GetWidth(), theWidth);
-
-			uint8_t edge = dst[theWidth - 1];
-			for (int x = theWidth; x < theDestPitch; x++)
-				dst[x] = edge;
-		}
-
-		for (int y = theHeight; y < theDestHeight; y++)
-			memcpy(padded + y * theDestPitch, padded + (theHeight - 1) * theDestPitch, theDestPitch);
-
-		uploadIndices = padded;
-		uploadPitch = theDestPitch;
-	}
-
-	return Ps2GsTextureSetIndexed(texture, uploadIndices, theDestPitch, theDestHeight, uploadPitch,
-		reinterpret_cast<const uint32_t*>(theImage->mColorTable), 256);
-}
-
-///////////////////////////////////////////////////////////////////////////////
-///////////////////////////////////////////////////////////////////////////////
 static bool CopyImageToTexture(MemoryImage *theImage, int offx, int offy, int texWidth, int texHeight, PixelFormat theFormat, Ps2GsTexture* texture)
 {
+	const int aPitch = theImage->GetWidth();
+	const int aWidth = std::min(texWidth, aPitch - offx);
+	const int aHeight = std::min(texHeight, theImage->GetHeight() - offy);
+	const int anOffset = offy * aPitch + offx;
+	const bool aFullResolution = (theImage->mD3DFlags & D3DImageFlag_FullResolution) != 0;
 
-	int aWidth = std::min(texWidth,(theImage->GetWidth()-offx));
-	int aHeight = std::min(texHeight,(theImage->GetHeight()-offy));
-
-	bool rightPad = aWidth<texWidth;
-	bool bottomPad = aHeight<texHeight;
-
-	if(aWidth<=0 || aHeight<=0)
+	if (aWidth <= 0 || aHeight <= 0)
 		return false;
 
-	switch (theFormat)
+	if (theFormat == PixelFormat_Palette8)
 	{
-		case PixelFormat_A8R8G8B8:	return CopyImageToTexture8888(theImage, offx, offy, aWidth, aHeight, texWidth, texHeight, rightPad, bottomPad, texture);
-		case PixelFormat_A4R4G4B4:	return CopyImageToTexture4444(theImage, offx, offy, aWidth, aHeight, texWidth, texHeight, rightPad, bottomPad, texture);
-		case PixelFormat_R5G6B5:	return CopyImageToTexture565(theImage, offx, offy, aWidth, aHeight, texWidth, texHeight, rightPad, bottomPad, texture);
-		case PixelFormat_Palette8:	return CopyImageToTexturePalette8(theImage, offx, offy, aWidth, aHeight, texWidth, texHeight, rightPad, bottomPad, texture);
-		case PixelFormat_Unknown: break;
+		if (theImage->mColorIndices == NULL || theImage->mColorTable == NULL)
+			return false;
+		return Ps2GsTextureSetIndexed(texture, (const uint8_t*)theImage->mColorIndices + anOffset, aWidth, aHeight, aPitch,
+			reinterpret_cast<const uint32_t*>(theImage->mColorTable), 256, texWidth, texHeight, aFullResolution);
 	}
-	return false;
+	if (theFormat != PixelFormat_A8R8G8B8)
+		return false;
+
+	if (theImage->mRGBBits != NULL)
+		return Ps2GsTextureSetPixels(texture, theImage->mRGBBits + anOffset * 3, aWidth, aHeight, aPitch * 3,
+			PS2_SRC_RGB888, texWidth, texHeight, aFullResolution);
+
+	const uint32_t* aBits = (const uint32_t*)theImage->GetBits();
+	if (aBits == NULL)
+		return false; // OOM during lazy expand; skip the piece instead of crashing
+	return Ps2GsTextureSetPixels(texture, aBits + anOffset, aWidth, aHeight, aPitch * (int)sizeof(uint32_t),
+		PS2_SRC_BGRA8888, texWidth, texHeight, aFullResolution);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1150,21 +865,7 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 	{
 		Ps2GsTexture& texture = mTextures[0].mTexture;
 		PrepareTextureForDraw(texture);
-		for (int triangle = 0; triangle < theNumTriangles; ++triangle)
-		{
-			const TriVertex* vertices = theVertices[triangle];
-			Ps2Vertex nativeVertices[3];
-			for (int i = 0; i < 3; ++i)
-			{
-				nativeVertices[i].sx = vertices[i].x + tx;
-				nativeVertices[i].sy = vertices[i].y + ty;
-				nativeVertices[i].sz = 0;
-				nativeVertices[i].color = GetColorFromTriVertex(vertices[i], theColor);
-				nativeVertices[i].tu = vertices[i].u * mMaxTotalU;
-				nativeVertices[i].tv = vertices[i].v * mMaxTotalV;
-			}
-			DrawVertexTriangle(&texture, nativeVertices[0], nativeVertices[1], nativeVertices[2]);
-		}
+		Ps2GsRendererDrawTriVertices(&texture, theVertices, theNumTriangles, theColor, tx, ty, mMaxTotalU, mMaxTotalV);
 	}
 	else
 	{
@@ -1197,14 +898,6 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 					aMaxV = aVertex[i].tv;
 			}
 
-			VertexList aMasterList;
-			aMasterList.push_back(aVertex[0]);
-			aMasterList.push_back(aVertex[1]);
-			aMasterList.push_back(aVertex[2]);
-
-
-			VertexList aList;
-
 			int aLeft = floorf(aMinU);
 			int aTop = floorf(aMinV);
 			int aRight = ceilf(aMaxU);
@@ -1219,6 +912,28 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 				aBottom = mTexVecHeight;
 
 			TextureDataPiece &aStandardPiece = mTextures[0];
+
+			// Entirely inside one piece, as most are: nothing to split.
+			if (aRight == aLeft + 1 && aBottom == aTop + 1 && aMinU >= aLeft && aMinV >= aTop && aMaxU <= aRight && aMaxV <= aBottom)
+			{
+				TextureDataPiece &aPiece = mTextures[aTop*mTexVecWidth + aLeft];
+				const float aScaleU = aLeft == mTexVecWidth-1 ? (float)aStandardPiece.mWidth / aPiece.mWidth : 1.0f;
+				const float aScaleV = aTop == mTexVecHeight-1 ? (float)aStandardPiece.mHeight / aPiece.mHeight : 1.0f;
+				for (k=0; k<3; k++)
+				{
+					aVertex[k].tu = (aVertex[k].tu - aLeft) * aScaleU;
+					aVertex[k].tv = (aVertex[k].tv - aTop) * aScaleV;
+				}
+				PrepareTextureForDraw(aPiece.mTexture);
+				DrawVertexTriangle(&aPiece.mTexture, aVertex[0], aVertex[1], aVertex[2]);
+				continue;
+			}
+
+			VertexList aMasterList;
+			aMasterList.push_back(aVertex[0]);
+			aMasterList.push_back(aVertex[1]);
+			aMasterList.push_back(aVertex[2]);
+
 			for (i=aTop; i<aBottom; i++)
 			{
 				for (j=aLeft; j<aRight; j++)
@@ -1393,10 +1108,11 @@ static void DrawPs2SoftwareCursor(float x, float y)
 	const uint32_t black = 0xFF000000;
 	const uint32_t white = 0xFFFFFFFF;
 	Ps2GsRendererSetBlendAdditive(false);
-	Ps2GsRendererDrawTriangle(x - 1.5f, y - 2.0f, black,
-		x - 1.5f, y + 18.0f, black, x + 13.0f, y + 12.5f, black);
-	Ps2GsRendererDrawTriangle(x, y, white, x, y + 14.0f, white,
-		x + 10.0f, y + 10.0f, white);
+	const float s = 1.6f; // size of the arrow; its tip stays on the hot spot
+	Ps2GsRendererDrawTriangle(x - 1.5f * s, y - 2.0f * s, black,
+		x - 1.5f * s, y + 18.0f * s, black, x + 13.0f * s, y + 12.5f * s, black);
+	Ps2GsRendererDrawTriangle(x, y, white, x, y + 14.0f * s, white,
+		x + 10.0f * s, y + 10.0f * s, white);
 }
 
 bool GLInterface::Redraw(Rect* theClipRect)
@@ -1509,6 +1225,11 @@ bool GLInterface::CreateImageTexture(MemoryImage *theImage)
 		return false;
 	}
 
+	// PurgeColdLazyTextures picks its victims by this; left at 0, every texture on
+	// screen looked cold and was thrown out and re-read on each memory sweep.
+	if (theImage->mApp != NULL)
+		theImage->mLastTextureUseCount = theImage->mApp->mUpdateCount;
+
 	bool wantPurge = false;
 
 	if(theImage->mD3DData==NULL)
@@ -1614,7 +1335,10 @@ void GLInterface::Blt(Image* theImage, float theX, float theY, const Rect& theSr
 
 	TextureData *aData = (TextureData*)aSrcMemoryImage->mD3DData;
 
-	SetLinearFilter(linearFilter);
+	// The 800x600 game never lands 1:1 on the framebuffer, so nearest sampling
+	// would drop whole columns and rows of the image.
+	(void)linearFilter;
+	SetLinearFilter(true);
 	aData->Blt(theX,theY,theSrcRect,theColor);
 }
 

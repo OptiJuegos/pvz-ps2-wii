@@ -10,6 +10,7 @@
 
 #include "paklib/PakInterface.h"
 #include "misc/SexyEndian.h"
+#include "sound/module/ModuleMusic.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -841,10 +842,14 @@ namespace
 // chance to pump the stream again (about 371 ms at the soundtrack's 22050 Hz).
 const int kMusicChunkFrames = 8192;
 const int kMusicChannels = 2;
+// Tracker music has no rate of its own. Its samples hold what 22 kHz can carry; the
+// extra rate only makes their interpolation cleaner.
+const int kModuleRate = 32000;
 const int kMusicBufferBytes = kMusicChunkFrames * kMusicChannels * (int)sizeof(short);
 
 stb_vorbis*		s_musVorbis = NULL;
 unsigned char*	s_musOggData = NULL;		// owned; freed on stop
+ModuleMusic*	s_musModule = NULL;			// owned; plays instead of s_musVorbis when set
 short*			s_musBuffer[2] = { NULL, NULL };
 int				s_musBufferBytes[2] = { 0, 0 };
 int				s_musFillNext = 0;			// buffer the pump will fill next
@@ -869,10 +874,20 @@ int WiiMusicVolumeByte()
 // of a non-looping song).
 int WiiMusicDecodeChunk(int theSlot)
 {
+	short* aDest = s_musBuffer[theSlot];
+	if (s_musModule != NULL)
+	{
+		static int s_mix[kMusicChunkFrames * kMusicChannels];
+		memset(s_mix, 0, sizeof(s_mix));
+		s_musModule->Render(s_mix, kMusicChunkFrames);
+		for (int i = 0; i < kMusicChunkFrames * kMusicChannels; i++)
+			aDest[i] = (short)(s_mix[i] > 32767 ? 32767 : s_mix[i] < -32768 ? -32768 : s_mix[i]);
+		DCFlushRange(aDest, (u32)kMusicBufferBytes);
+		return kMusicBufferBytes;
+	}
 	if (s_musVorbis == NULL)
 		return 0;
 
-	short* aDest = s_musBuffer[theSlot];
 	int aFrames = stb_vorbis_get_samples_short_interleaved(
 		s_musVorbis, s_musChannels, aDest, kMusicChunkFrames * s_musChannels);
 
@@ -915,6 +930,8 @@ void WiiMusicFreeResources()
 		stb_vorbis_close(s_musVorbis);
 		s_musVorbis = NULL;
 	}
+	delete s_musModule;
+	s_musModule = NULL;
 	if (s_musOggData != NULL)
 	{
 		free(s_musOggData);
@@ -931,36 +948,15 @@ void WiiMusicFreeResources()
 	}
 }
 
-} // namespace
-
-bool Sexy::WiiMusicPlay(unsigned char* theOggData, int theSize, bool theLoop)
+// Starts the voice on whichever source has just been set. Frees it on failure.
+bool WiiMusicStartStream()
 {
-	WiiMusicStop();
-
-	int anError = 0;
-	stb_vorbis* aVorbis = stb_vorbis_open_memory(theOggData, theSize, &anError, NULL);
-	if (aVorbis == NULL)
-	{
-		free(theOggData);
-		wiiLog("[WII][MUS] stb_vorbis_open_memory failed (err %d, %d KB)\n",
-		       anError, theSize / 1024);
-		return false;
-	}
-
-	const stb_vorbis_info anInfo = stb_vorbis_get_info(aVorbis);
-	s_musRate = (int)anInfo.sample_rate;
-	s_musChannels = (anInfo.channels >= 2) ? 2 : 1;
-	wiiLog("[WII][MUS] vorbis opened size=%d rate=%d sourceCh=%d outputCh=%d loop=%d\n",
-		theSize, s_musRate, anInfo.channels, s_musChannels, theLoop ? 1 : 0);
-
 	for (int i = 0; i < 2; i++)
 	{
 		s_musBuffer[i] = (short*)memalign(32, (size_t)kMusicBufferBytes);
 		if (s_musBuffer[i] == NULL)
 		{
-			stb_vorbis_close(aVorbis);
-			free(theOggData);
-			for (int j = 0; j < i; j++) { free(s_musBuffer[j]); s_musBuffer[j] = NULL; }
+			WiiMusicFreeResources();
 			wiiLog("[WII][MUS] out of memory for stream buffers (%d bytes)\n",
 			       kMusicBufferBytes);
 			return false;
@@ -968,9 +964,6 @@ bool Sexy::WiiMusicPlay(unsigned char* theOggData, int theSize, bool theLoop)
 		memset(s_musBuffer[i], 0, (size_t)kMusicBufferBytes);
 	}
 
-	s_musVorbis = aVorbis;
-	s_musOggData = theOggData;
-	s_musLoop = theLoop;
 	s_musEnded = false;
 	s_musPaused = false;
 	s_musFillNext = 0;
@@ -1028,9 +1021,55 @@ bool Sexy::WiiMusicPlay(unsigned char* theOggData, int theSize, bool theLoop)
 	return true;
 }
 
+} // namespace
+
+bool Sexy::WiiMusicPlay(unsigned char* theOggData, int theSize, bool theLoop)
+{
+	WiiMusicStop();
+
+	int anError = 0;
+	stb_vorbis* aVorbis = stb_vorbis_open_memory(theOggData, theSize, &anError, NULL);
+	if (aVorbis == NULL)
+	{
+		free(theOggData);
+		wiiLog("[WII][MUS] stb_vorbis_open_memory failed (err %d, %d KB)\n",
+		       anError, theSize / 1024);
+		return false;
+	}
+
+	const stb_vorbis_info anInfo = stb_vorbis_get_info(aVorbis);
+	s_musRate = (int)anInfo.sample_rate;
+	s_musChannels = (anInfo.channels >= 2) ? 2 : 1;
+	wiiLog("[WII][MUS] vorbis opened size=%d rate=%d sourceCh=%d outputCh=%d loop=%d\n",
+		theSize, s_musRate, anInfo.channels, s_musChannels, theLoop ? 1 : 0);
+
+	s_musVorbis = aVorbis;
+	s_musOggData = theOggData;
+	s_musLoop = theLoop;
+	return WiiMusicStartStream();
+}
+
+bool Sexy::WiiMusicPlayModule(ModuleMusic* theModule)
+{
+	WiiMusicStop();
+	if (theModule == NULL)
+		return false;
+
+	s_musModule = theModule;
+	s_musRate = kModuleRate;
+	s_musChannels = 2;
+	theModule->Start(kModuleRate);
+	return WiiMusicStartStream();
+}
+
+ModuleMusic* Sexy::WiiMusicGetModule()
+{
+	return s_musModule;
+}
+
 void Sexy::WiiMusicStop()
 {
-	if (!s_musRunning && s_musVorbis == NULL && s_musOggData == NULL)
+	if (!s_musRunning && s_musVorbis == NULL && s_musOggData == NULL && s_musModule == NULL)
 		return;
 
 	ASND_StopVoice(WII_MUSIC_VOICE);

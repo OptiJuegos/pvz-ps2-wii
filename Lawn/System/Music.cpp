@@ -7,13 +7,6 @@
 #include "../../Sexy.TodLib/TodCommon.h"
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
 #include "sound/MusicInterface.h"
-#ifdef PS2_PLATFORM
-#include "platform/ps2/sound/Ps2SoundManager.h"
-#endif
-#ifdef WII_PLATFORM
-#include "platform/wii/sound/WiiSoundManager.h"
-#include "platform/wii/WiiEarlyInit.h"	// wiiLog; see StreamMusicLog below
-#endif
 #include <map>
 #include <stdlib.h>
 #include <stdio.h>
@@ -67,198 +60,7 @@ public:
 	virtual void Update() {}
 	virtual int GetMusicOrder(int) { return 0; }
 };
-#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-// ---------------------------------------------------------------------------
-// OGG music mode: neither console build has mod (.mo3) playback. If the user
-// drops per-tune OGG files into sounds/ (PVZ soundtrack names, e.g.
-// Grasswalk.ogg), every tune plays its own streamed OGG instead of a
-// mainmusic.mo3 order. Drum/hihat layers and music bursts don't exist in this
-// mode.
-//
-// Everything below is platform-neutral except the streaming entry points and
-// the mixer park, which each backend supplies under the shared names bound
-// here. Written for PS2 first; the Wii uses the same path over ASND.
-// ---------------------------------------------------------------------------
-
-#ifdef PS2_PLATFORM
-	#define StreamMusicPlay			Sexy::Ps2MusicPlay
-	#define StreamMusicStop			Sexy::Ps2MusicStop
-	#define StreamMusicSetPaused	Sexy::Ps2MusicSetPaused
-	#define StreamMusicIsPlaying	Sexy::Ps2MusicIsPlaying
-	#define StreamMusicSetVolume	Sexy::Ps2MusicSetVolume
-	// On PS2 the software mixer shares the SIF link with file IO, so every read
-	// below has to park it or the IOP wedges on real hardware.
-	typedef Sexy::Ps2MixerIoPauseScope StreamMusicIoPauseScope;
-	#define STREAM_MUSIC_TAG "PS2"
-#else
-	#define StreamMusicPlay			Sexy::WiiMusicPlay
-	#define StreamMusicStop			Sexy::WiiMusicStop
-	#define StreamMusicSetPaused	Sexy::WiiMusicSetPaused
-	#define StreamMusicIsPlaying	Sexy::WiiMusicIsPlaying
-	#define StreamMusicSetVolume	Sexy::WiiMusicSetVolume
-	// Nothing to park on Wii: ASND is driven by the DSP over its own DMA and
-	// shares no bus with libfat, so file reads and playback do not collide.
-	struct StreamMusicIoPauseScope {};
-	#define STREAM_MUSIC_TAG "WII"
-	// printf only reaches stdout, which nothing reads once GX owns the
-	// framebuffer -- so on Wii every diagnostic below was being written into a
-	// void. wiiLog also reaches SYS_Report and the engine's userdata/log.txt.
-	// PS2 keeps printf:
-	// its logging goes elsewhere and its mixer/fio interaction is delicate
-	// enough that this is not the change to bundle it with.
-	#define StreamMusicLog			wiiLog
-#endif
-
-#ifndef StreamMusicLog
-#define StreamMusicLog			printf
-#endif
-
-static bool gStreamOggMusicMode = false;
-static bool gStreamOggMusicProbed = false;
-
-// Candidate file names (without "sounds/" or ".ogg") accepted for each tune.
-static const char* const* TuneOggNames(MusicTune theTune)
-{
-	static const char* const kTitle[]    = { "CrazyDave", "Crazy Dave (Intro Theme)", "Crazy Dave", "crazydave", "MainTheme", "maintheme", 0 };
-	static const char* const kDay[]      = { "Grasswalk", "GrassWalk", "grasswalk", 0 };
-	static const char* const kNight[]    = { "Moongrains", "MoonGrains", "moongrains", 0 };
-	static const char* const kPool[]     = { "WateryGraves", "Watery Graves", "waterygraves", 0 };
-	static const char* const kFog[]      = { "RigorMormist", "Rigor Mormist", "rigormormist", 0 };
-	static const char* const kRoof[]     = { "GrazeTheRoof", "Graze the Roof", "grazetheroof", 0 };
-	static const char* const kChooser[]  = { "ChooseYourSeeds", "Choose Your Seeds", "chooseyourseeds", 0 };
-	static const char* const kZen[]      = { "ZenGarden", "Zen Garden", "zengarden", 0 };
-	static const char* const kPuzzle[]   = { "Cerebrawl", "cerebrawl", 0 };
-	static const char* const kMinigame[] = { "Loonboon", "loonboon", 0 };
-	static const char* const kConveyer[] = { "UltimateBattle", "Ultimate Battle", "ultimatebattle", 0 };
-	static const char* const kBoss[]     = { "BrainiacManiac", "Brainiac Maniac", "brainiacmaniac", 0 };
-	static const char* const kCredits[]  = { "ZombiesOnYourLawn", "Zombies On Your Lawn", "zombiesonyourlawn", 0 };
-
-	switch (theTune)
-	{
-	case MusicTune::MUSIC_TUNE_TITLE_CRAZY_DAVE_MAIN_THEME:	return kTitle;
-	case MusicTune::MUSIC_TUNE_DAY_GRASSWALK:				return kDay;
-	case MusicTune::MUSIC_TUNE_NIGHT_MOONGRAINS:			return kNight;
-	case MusicTune::MUSIC_TUNE_POOL_WATERYGRAVES:			return kPool;
-	case MusicTune::MUSIC_TUNE_FOG_RIGORMORMIST:			return kFog;
-	case MusicTune::MUSIC_TUNE_ROOF_GRAZETHEROOF:			return kRoof;
-	case MusicTune::MUSIC_TUNE_CHOOSE_YOUR_SEEDS:			return kChooser;
-	case MusicTune::MUSIC_TUNE_ZEN_GARDEN:					return kZen;
-	case MusicTune::MUSIC_TUNE_PUZZLE_CEREBRAWL:			return kPuzzle;
-	case MusicTune::MUSIC_TUNE_MINIGAME_LOONBOON:			return kMinigame;
-	case MusicTune::MUSIC_TUNE_CONVEYER:					return kConveyer;
-	case MusicTune::MUSIC_TUNE_FINAL_BOSS_BRAINIAC_MANIAC:	return kBoss;
-	case MusicTune::MUSIC_TUNE_CREDITS_ZOMBIES_ON_YOUR_LAWN:return kCredits;
-	default: return 0;
-	}
-}
-
-static PFILE* OpenTuneOgg(MusicTune theTune, std::string& thePathOut)
-{
-	const char* const* aNames = TuneOggNames(theTune);
-	if (aNames == 0)
-		return 0;
-
-	for (int i = 0; aNames[i] != 0; i++)
-	{
-		thePathOut = std::string("sounds/") + aNames[i] + ".ogg";
-		PFILE* aFile = p_fopen(thePathOut.c_str(), "rb");
-		if (aFile != 0)
-			return aFile;
-	}
-	return 0;
-}
-
-// One-time detection: OGG music mode kicks in if the title theme (or, failing
-// that, Grasswalk) is present in sounds/.
-static bool StreamOggMusicAvailable()
-{
-	if (!gStreamOggMusicProbed)
-	{
-		// The probe fopens run on the main thread at title time. On PS2 the
-		// mixer is live and its audsrv RPCs must not collide with this fio;
-		// the scope is a no-op on Wii (see StreamMusicIoPauseScope).
-		StreamMusicIoPauseScope aMixerPause;
-		gStreamOggMusicProbed = true;
-		std::string aPath;
-		PFILE* aFile = OpenTuneOgg(MusicTune::MUSIC_TUNE_TITLE_CRAZY_DAVE_MAIN_THEME, aPath);
-		if (aFile == 0)
-			aFile = OpenTuneOgg(MusicTune::MUSIC_TUNE_DAY_GRASSWALK, aPath);
-		if (aFile != 0)
-		{
-			p_fclose(aFile);
-			gStreamOggMusicMode = true;
-			StreamMusicLog("[" STREAM_MUSIC_TAG "] music: OGG soundtrack detected ('%s')\n", aPath.c_str());
-		}
-		else
-			StreamMusicLog("[" STREAM_MUSIC_TAG "] music: no OGG soundtrack found, falling back to mo3 path\n");
-	}
-	return gStreamOggMusicMode;
-}
-
-// Reads the whole compressed OGG into RAM and hands it to the streamer.
-static bool PlayTuneOgg(MusicTune theTune)
-{
-	StreamMusicLog("[" STREAM_MUSIC_TAG "][MUS] request tune=%d\n", (int)theTune);
-	// This is a multi-MB read that runs at the title, at the menu, and on every
-	// in-game tune change. On PS2 it happens with the mixer live and over USB
-	// 1.1, so the whole load is parked: unserialized audsrv RPCs colliding with
-	// that long stretch of fio RPCs wedges the IOP. No-op on Wii.
-	// (Also keeps StreamMusicStop below safe: parked mixer => direct teardown.)
-	StreamMusicIoPauseScope aMixerPause;
-
-	std::string aPath;
-	PFILE* aFile = OpenTuneOgg(theTune, aPath);
-	if (aFile == 0 && theTune != MusicTune::MUSIC_TUNE_DAY_GRASSWALK)
-	{
-		// Missing track: fall back to the day theme rather than going silent.
-		StreamMusicLog("[" STREAM_MUSIC_TAG "] music: no OGG for tune %d, trying Grasswalk\n", (int)theTune);
-		aFile = OpenTuneOgg(MusicTune::MUSIC_TUNE_DAY_GRASSWALK, aPath);
-	}
-	if (aFile == 0)
-	{
-		StreamMusicLog("[" STREAM_MUSIC_TAG "] music: no OGG for tune %d\n", (int)theTune);
-		StreamMusicStop();
-		return false;
-	}
-
-	p_fseek(aFile, 0, SEEK_END);
-	int aSize = p_ftell(aFile);
-	p_fseek(aFile, 0, SEEK_SET);
-	StreamMusicLog("[" STREAM_MUSIC_TAG "][MUS] opened '%s' size=%d\n", aPath.c_str(), aSize);
-	if (aSize <= 0)
-	{
-		p_fclose(aFile);
-		StreamMusicLog("[" STREAM_MUSIC_TAG "][MUS] invalid size for '%s'\n", aPath.c_str());
-		return false;
-	}
-	unsigned char* aData = (unsigned char*)malloc(aSize);
-	if (aData == 0)
-	{
-		p_fclose(aFile);
-		StreamMusicLog("[" STREAM_MUSIC_TAG "] music: out of RAM for '%s' (%d bytes)\n", aPath.c_str(), aSize);
-		return false;
-	}
-	int aRead = (int)p_fread(aData, 1, aSize, aFile);
-	p_fclose(aFile);
-	if (aRead != aSize)
-	{
-		StreamMusicLog("[" STREAM_MUSIC_TAG "][MUS] short read '%s': %d/%d\n",
-			aPath.c_str(), aRead, aSize);
-		free(aData);
-		return false;
-	}
-
-	bool aNoLoop = theTune == MusicTune::MUSIC_TUNE_CREDITS_ZOMBIES_ON_YOUR_LAWN;
-	// A previous tune may have left the per-song stream volume near zero after
-	// fading out.  New tunes must start at full song volume; the options slider
-	// is applied independently as the stream's master volume.
-	StreamMusicSetVolume(1.0);
-	bool aStarted = StreamMusicPlay(aData, aSize, !aNoLoop);  // takes ownership of aData
-	StreamMusicLog("[" STREAM_MUSIC_TAG "][MUS] start '%s': %s\n",
-		aPath.c_str(), aStarted ? "ok" : "FAILED");
-	return aStarted;
-}
-#endif
+#include "ConsoleMusic.h"
 #else
 #include "sound/SDLMusicInterface.h"
 #endif
@@ -430,7 +232,7 @@ void Music::MusicTitleScreenInit()
 	// draw — before the loading thread even starts — so a Mix_LoadMUS_RW hang
 	// here freezes the console right as the LOADING bar appears. No OGG
 	// soundtrack on the media => the title simply runs silent.
-	if (StreamOggMusicAvailable())
+	if (StreamMusicAvailable())
 		MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_TITLE_CRAZY_DAVE_MAIN_THEME);
 	return;
 #endif
@@ -446,10 +248,9 @@ void Music::MusicInit()
 #endif
 
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	// Neither console build has .mo3 (mod) playback: music is per-tune OGG streaming
-	// only. When the OGG soundtrack is present it streams on demand; when it is
-	// absent we run SILENT. Either way we return here and MUST NOT fall through
-	// to the LoadSong(".mo3") path below.
+	// The consoles load one tune at a time, from a tracker bank or an OGG (see
+	// ConsoleMusic). When there is neither we run SILENT. Either way we return here
+	// and MUST NOT fall through to the LoadSong(".mo3") path below.
 	//
 	// That mo3 path (LoadSong -> TodLoadMusic -> Mix_LoadMUS_RW) is unsupported
 	// on console and HANGS the loading thread on real hardware — the PS2 freezes
@@ -457,10 +258,9 @@ void Music::MusicInit()
 	// PCSX2 because the OGGs resolve via host: there, so this fallback was never
 	// reached; on the real console the OGGs aren't on the media, OGG mode stays
 	// off, and the game wedged loading the mod.
-	if (!StreamOggMusicAvailable())
+	if (!StreamMusicAvailable())
 	{
-		StreamMusicLog("[" STREAM_MUSIC_TAG "] music: no OGG soundtrack found; running without music "
-		       "(mo3 playback is not supported on PS2)\n");
+		StreamMusicLog("[" STREAM_MUSIC_TAG "] music: no tracker banks or OGG soundtrack found; running without music\n");
 		mMusicDisabled = true;
 	}
 	mApp->mCompletedLoadingThreadTasks += 3500 * 2;  // keep the loading bar accounting
@@ -500,7 +300,7 @@ void Music::MusicCreditScreenInit()
 void Music::StopAllMusic()
 {
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	if (gStreamOggMusicMode)
+	if (StreamMusicAvailable())
 		StreamMusicStop();
 #endif
 	if (mMusicInterface != nullptr)
@@ -539,12 +339,12 @@ Mix_Music* Music::GetMusicHandle(MusicFile theMusicFile)
 void Music::PlayFromOffset(MusicFile theMusicFile, int theOffset, double theVolume)
 {
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	if (gStreamOggMusicMode)
+	if (StreamMusicAvailable())
 	{
 		// Only the credit screen calls this directly; the offset (a mod order)
 		// has no OGG equivalent, so restart the song from the top.
 		if (theMusicFile == MusicFile::MUSIC_FILE_CREDITS_ZOMBIES_ON_YOUR_LAWN)
-			PlayTuneOgg(MusicTune::MUSIC_TUNE_CREDITS_ZOMBIES_ON_YOUR_LAWN);
+			StreamMusicPlayTune(MusicTune::MUSIC_TUNE_CREDITS_ZOMBIES_ON_YOUR_LAWN);
 		return;
 	}
 #endif
@@ -589,14 +389,14 @@ void Music::PlayFromOffset(MusicFile theMusicFile, int theOffset, double theVolu
 void Music::PlayMusic(MusicTune theMusicTune, int theOffset, int theDrumsOffset)
 {
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	if (gStreamOggMusicMode)
+	if (StreamMusicAvailable())
 	{
-		// One streamed OGG per tune; offsets/drum layers don't apply.
+		// One stream per tune. Tracker banks know their own offsets and layers.
 		mCurMusicTune = theMusicTune;
 		mCurMusicFileMain = MusicFile::MUSIC_FILE_NONE;
 		mCurMusicFileDrums = MusicFile::MUSIC_FILE_NONE;
 		mCurMusicFileHihats = MusicFile::MUSIC_FILE_NONE;
-		PlayTuneOgg(theMusicTune);
+		StreamMusicPlayTune(theMusicTune);
 		return;
 	}
 #endif
@@ -836,7 +636,18 @@ void Music::UpdateMusicBurst()
 	else
 		return;
 
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+	ModuleMusic* aModule = StreamMusicGetModule();
+	if (aModule == nullptr)
+		return;
+	// The drums come in every 32 rows. For the tune that has them in another section
+	// it must be a change of order, seen early enough to queue the jump for it.
+	const int aPosition = aModule->Position();
+	const int aRow = aPosition >> 16;
+	int aPackedOrderMain = aBurstScheme == 1 ? aRow / 32 : (aPosition & 0xFFFF) + (aRow >= 48 ? 1 : 0);
+#else
 	int aPackedOrderMain = GetMusicOrder(mCurMusicFileMain);
+#endif
 	if (mBurstStateCounter > 0)
 		mBurstStateCounter--;
 	if (mDrumsStateCounter > 0)
@@ -976,6 +787,13 @@ void Music::UpdateMusicBurst()
 			break;
 	}
 
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+	aModule->SetLayerVolume(ModuleMusic::LAYER_MAIN, aMainTrackVolume);
+	aModule->SetLayerVolume(ModuleMusic::LAYER_DRUMS, aDrumsVolume);
+	aModule->SetLayerVolume(ModuleMusic::LAYER_HIHATS, aFadeTrackVolume);
+	if (aDrumsJumpOrder != -1)
+		aModule->QueueDrums(aDrumsJumpOrder);
+#else
 	if (aBurstScheme == 1)
 	{
 		mMusicInterface->SetSongVolume(mCurMusicFileHihats, aFadeTrackVolume);
@@ -989,6 +807,7 @@ void Music::UpdateMusicBurst()
 			Mix_ModMusicStreamJumpToOrder(GetMusicHandle(mCurMusicFileDrums), aDrumsJumpOrder);
 			//gBass->BASS_ChannelSetPosition(GetBassMusicHandle(mCurMusicFileDrums), MAKELONG(aDrumsJumpOrder,0) /*| 0x80000000*/, BASS_POS_MUSIC_ORDER);
 	}
+#endif
 }
 
 //0x45B670
@@ -1003,7 +822,7 @@ void Music::MusicUpdate()
 		{
 			float aFadeLevel = TodAnimateCurveFloat(mFadeOutDuration, 0, mFadeOutCounter, 1.0f, 0.0f, TodCurves::CURVE_LINEAR);
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-			if (gStreamOggMusicMode)
+			if (StreamMusicAvailable())
 				StreamMusicSetVolume(aFadeLevel);
 			else
 #endif
@@ -1012,9 +831,14 @@ void Music::MusicUpdate()
 	}
 
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	// Burst/resync poke at mod-music orders that don't exist in OGG mode.
-	if (gStreamOggMusicMode)
+	// Only tracker music has layers for the bursts, and one sequencer plays them
+	// all, so there is nothing to resync.
+	if (StreamMusicAvailable())
+	{
+		if (StreamMusicGetModule() != nullptr && (mApp->mBoard == nullptr || !mApp->mBoard->mPaused))
+			UpdateMusicBurst();
 		return;
+	}
 #endif
 	if (mApp->mBoard == nullptr || !mApp->mBoard->mPaused)
 	{
@@ -1076,7 +900,7 @@ void Music::StartGameMusic(Board* theBoard)
 void Music::GameMusicPause(bool thePause)
 {
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
-	if (gStreamOggMusicMode)
+	if (StreamMusicAvailable())
 	{
 		if (thePause && !mPaused && mCurMusicTune != MusicTune::MUSIC_TUNE_NONE)
 		{

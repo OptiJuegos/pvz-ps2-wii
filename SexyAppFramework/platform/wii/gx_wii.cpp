@@ -15,6 +15,7 @@
 #ifdef WII_PLATFORM
 
 #include "wii/gx_wii.h"
+#include "misc/LoadingLabel.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -206,6 +207,31 @@ void wiigl_begin_frame()
 	// cleared by the copy that ended the previous frame.
 }
 
+void PlatformDrawLoadingLabel()
+{
+	if (!g_initialised) return;
+	// The picture on the TV is plain memory: a luma byte and a chroma byte per pixel.
+	// Through the cache, because uncached memory garbles writes under 32 bits.
+	u16 *picture = (u16 *)MEM_K1_TO_K0(g_xfb[g_activeFb]);
+	const int stride = VIDEO_PadFramebufferWidth(g_rmode->fbWidth);
+	const int left = g_rmode->fbWidth * 19 / 20 - LOADING_LABEL_WIDTH;
+	const int top = g_rmode->xfbHeight / 20;
+	for (int y = 0; y < LOADING_LABEL_HEIGHT; ++y)
+	{
+		u16 *row = picture + (top + y) * stride + left;
+		DCInvalidateRange(row, LOADING_LABEL_WIDTH * 2);
+		for (int x = 0; x < LOADING_LABEL_WIDTH; ++x)
+		{
+			int grey, alpha;
+			LoadingLabelPixel(x, y, grey, alpha);
+			const int luma = row[x] >> 8, chroma = row[x] & 0xFF;
+			row[x] = (u16)((luma + (16 + grey * 219 / 255 - luma) * alpha / 255) << 8 |
+				(chroma + (128 - chroma) * alpha / 255));
+		}
+		DCFlushRange(row, LOADING_LABEL_WIDTH * 2);
+	}
+}
+
 void wiigl_end_frame()
 {
 	if (!g_initialised) return;
@@ -256,6 +282,7 @@ void wiigl_end_frame()
 	VIDEO_SetNextFramebuffer(g_xfb[g_activeFb]);
 	VIDEO_Flush();
 	VIDEO_WaitVSync();
+	LoadingLabelFrameShown();
 
 	if (s_firstSwapStage == 2)
 	{

@@ -1,3 +1,4 @@
+#include "../Board.h"
 #include "../Plant.h"
 #include "../Zombie.h"
 #include "../../LawnApp.h"
@@ -503,7 +504,9 @@ void ReanimatorCache::DrawCachedPlant(Graphics* g, float thePosX, float thePosY,
 	// the player changed the selected Almanac entry, the previously selected
 	// live Plant has just died and its definition only becomes reclaimable on
 	// this later cached draw.
-	if ((aBuiltFrame && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO) || mApp->mBoard == nullptr)
+	// Levels without a chooser have no such burst, only plants about to be used.
+	if (mApp->mBoard == nullptr || (aBuiltFrame && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO &&
+		mApp->mBoard->ChooseSeedsOnCurrentLevel()))
 		ReanimatorFreeUnusedDefinition(GetPlantDefinition(theSeedType).mReanimationType);
 #else
 	(void)aBuiltFrame;

@@ -5311,6 +5311,21 @@ void Plant::PreloadPlantResources(SeedType theSeedType)
     {
         ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_SLEEPING, true);
     }
+
+#ifdef LOW_MEMORY
+    // Long samples whose decode would otherwise stall the game as the plant goes off.
+    if (gSexyAppBase->mSoundManager != nullptr)
+    {
+        switch (theSeedType)
+        {
+        case SeedType::SEED_CHERRYBOMB:     gSexyAppBase->mSoundManager->PreloadSound(SOUND_CHERRYBOMB);    break;
+        case SeedType::SEED_JALAPENO:       gSexyAppBase->mSoundManager->PreloadSound(SOUND_JALAPENO);      break;
+        case SeedType::SEED_ICESHROOM:      gSexyAppBase->mSoundManager->PreloadSound(SOUND_FROZEN);        break;
+        case SeedType::SEED_POTATOMINE:     gSexyAppBase->mSoundManager->PreloadSound(SOUND_POTATO_MINE);   break;
+        default:                                                                                            break;
+        }
+    }
+#endif
 }
 
 //0x468280

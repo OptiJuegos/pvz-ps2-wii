@@ -1635,38 +1635,10 @@ void Challenge::UpdateBeghouled()
 	}
 }
 
-//0x422CD0
-void Challenge::UpdateConveyorBelt()
+// What the conveyor of this level can hand out, with base weights. Returns the
+// count; theArray needs room for MAX_CONVEYOR_SEEDS.
+int Challenge::GetConveyorSeeds(TodWeightedArray* aSeedPickArray)
 {
-	if (mBoard->HasLevelAwardDropped())
-		return;
-
-	mBoard->mSeedBank->UpdateConveyorBelt();
-	mConveyorBeltCounter--;
-	if (mConveyorBeltCounter > 0)
-		return;
-
-	float aConveyorSpeedMultiplier = 1;
-	if (mApp->IsFinalBossLevel())
-	{
-		aConveyorSpeedMultiplier = 0.875f;
-	}
-	else if (mApp->IsShovelLevel() || mApp->mGameMode == GAMEMODE_CHALLENGE_PORTAL_COMBAT)
-	{
-		aConveyorSpeedMultiplier = 1.5f;
-	}
-	else if (mApp->mGameMode == GAMEMODE_CHALLENGE_INVISIGHOUL)
-	{
-		aConveyorSpeedMultiplier = 2.0f;
-	}
-	else if (mApp->mGameMode == GAMEMODE_CHALLENGE_COLUMN)
-	{
-		aConveyorSpeedMultiplier = 3.0f;
-	}
-	int aNumSeedsOnConveyor = mBoard->mSeedBank->GetNumSeedsOnConveyorBelt();
-	mConveyorBeltCounter = aConveyorSpeedMultiplier * (aNumSeedsOnConveyor > 8 ? 1000 : aNumSeedsOnConveyor > 6 ? 500 : aNumSeedsOnConveyor > 4 ? 425 : 400);
-
-	TodWeightedArray aSeedPickArray[20];
 	int aSeedPickCount = 0;
 	if (mBoard->mLevel == 10)
 	{
@@ -1871,6 +1843,42 @@ void Challenge::UpdateConveyorBelt()
 		aSeedPickArray[5].mWeight = 10;
 	}
 	else TOD_ASSERT();
+	return aSeedPickCount;
+}
+
+//0x422CD0
+void Challenge::UpdateConveyorBelt()
+{
+	if (mBoard->HasLevelAwardDropped())
+		return;
+
+	mBoard->mSeedBank->UpdateConveyorBelt();
+	mConveyorBeltCounter--;
+	if (mConveyorBeltCounter > 0)
+		return;
+
+	float aConveyorSpeedMultiplier = 1;
+	if (mApp->IsFinalBossLevel())
+	{
+		aConveyorSpeedMultiplier = 0.875f;
+	}
+	else if (mApp->IsShovelLevel() || mApp->mGameMode == GAMEMODE_CHALLENGE_PORTAL_COMBAT)
+	{
+		aConveyorSpeedMultiplier = 1.5f;
+	}
+	else if (mApp->mGameMode == GAMEMODE_CHALLENGE_INVISIGHOUL)
+	{
+		aConveyorSpeedMultiplier = 2.0f;
+	}
+	else if (mApp->mGameMode == GAMEMODE_CHALLENGE_COLUMN)
+	{
+		aConveyorSpeedMultiplier = 3.0f;
+	}
+	int aNumSeedsOnConveyor = mBoard->mSeedBank->GetNumSeedsOnConveyorBelt();
+	mConveyorBeltCounter = aConveyorSpeedMultiplier * (aNumSeedsOnConveyor > 8 ? 1000 : aNumSeedsOnConveyor > 6 ? 500 : aNumSeedsOnConveyor > 4 ? 425 : 400);
+
+	TodWeightedArray aSeedPickArray[MAX_CONVEYOR_SEEDS];
+	int aSeedPickCount = GetConveyorSeeds(aSeedPickArray);
 
 	for (int i = 0; i < aSeedPickCount; i++)
 	{
