@@ -55,104 +55,21 @@ static int Ps2KeyDist(uint16_t a, uint16_t b)
 	return dr*dr + dg*dg + db*db + da*da*4;
 }
 
-int Ps2PalettizeT8(const uint8_t* src, unsigned int npx, uint8_t* idx, unsigned int* paletteCT32)
-{
-	// Static scratch (640KB): allocating these per call failed outright once
-	// the heap neared its ceiling, which dropped the whole texture (white
-	// blob). Uploads are serialized on the render thread, so one set is safe.
-	static uint32_t hist[65536];
-	static uint16_t lut[65536];
-	static uint32_t rep[65536];
-	memset(hist, 0, sizeof(hist));
-
-	for (uint32_t p = 0; p < npx; p++)
-	{
-		uint16_t k = Ps2Key4444(src + p * 4);
-		if (!hist[k])
-			rep[k] = Ps2RgbaToPsmct32(src + p * 4);
-		hist[k]++;
-	}
-
-	uint16_t palKey[256];
-	int nPal = 0;
-	for (int v = 0; v < 65536; v++)
-	{
-		if (!hist[v])
-			continue;
-		if (nPal < 256)
-		{
-			lut[v] = (uint16_t)nPal;
-			palKey[nPal] = (uint16_t)v;
-			paletteCT32[nPal++] = rep[v];
-		}
-		else
-		{
-			nPal = 257;
-			break;
-		}
-	}
-
-	if (nPal > 256)
-	{
-		nPal = 0;
-		for (int k = 0; k < 256; k++)
-		{
-			uint32_t bestCount = 0;
-			int bestVal = -1;
-			for (int v = 0; v < 65536; v++)
-			{
-				if (hist[v] > bestCount)
-				{
-					bestCount = hist[v];
-					bestVal = v;
-				}
-			}
-			if (bestVal < 0)
-				break;
-			hist[bestVal] = 0;
-			lut[bestVal] = (uint16_t)nPal;
-			palKey[nPal] = (uint16_t)bestVal;
-			paletteCT32[nPal++] = rep[bestVal];
-		}
-
-		for (int v = 0; v < 65536; v++)
-		{
-			if (!hist[v])
-				continue;
-			int best = 0;
-			int bestD = 0x7FFFFFFF;
-			for (int k = 0; k < nPal; k++)
-			{
-				int d = Ps2KeyDist((uint16_t)v, palKey[k]);
-				if (d < bestD)
-				{
-					bestD = d;
-					best = k;
-				}
-			}
-			lut[v] = (uint16_t)best;
-		}
-	}
-
-	for (uint32_t p = 0; p < npx; p++)
-		idx[p] = (uint8_t)lut[Ps2Key4444(src + p * 4)];
-
-	return nPal;
-}
-
 int Ps2PalettizeT8Source(const void* pixels, unsigned int npx, Ps2SourcePixelFormat format,
 	uint8_t* idx, unsigned int* paletteCT32)
 {
 	if (!pixels || !idx || !paletteCT32)
 		return 0;
 
-	// Same histogram/LUT strategy as Ps2PalettizeT8, but decode each source
-	// texel on demand. This avoids allocating a temporary RGBA32 image merely
-	// because the GL caller uploaded RGB565/RGBA4444/RGBA8.
+	// Uses per color of 4 bits a channel, then replaced by its palette index (with
+	// kMapped set). Static: allocating it failed when the heap neared its ceiling,
+	// and uploads are serialized on the render thread.
 	static uint32_t hist[65536];
-	static uint16_t lut[65536];
-	static uint32_t rep[65536];
-	memset(hist, 0, sizeof(hist));
+	const uint32_t kMapped = 0x80000000u;
+	// The colors that occur, in order, unless there are too many. Most textures are
+	// small, and walking the whole table for each took longer than their pixels.
+	static uint16_t used[4096];
+	int nUsed = 0;
 
 	const uint8_t* src = (const uint8_t*)pixels;
 	const int bpp = Ps2SourcePixelBytes(format);
@@ -160,23 +77,29 @@ int Ps2PalettizeT8Source(const void* pixels, unsigned int npx, Ps2SourcePixelFor
 	for (uint32_t p = 0; p < npx; p++)
 	{
 		Ps2DecodeSourcePixel(src + p * bpp, format, bgra);
-		uint16_t k = Ps2Key4444(bgra);
-		if (!hist[k])
-			rep[k] = Ps2RgbaToPsmct32(bgra);
-		hist[k]++;
+		const uint16_t key = Ps2Key4444(bgra);
+		if (hist[key]++ == 0 && nUsed <= 4096)
+		{
+			if (nUsed < 4096)
+				used[nUsed] = key;
+			nUsed++;
+		}
 	}
+	const bool sparse = nUsed <= 4096;
+	if (sparse)
+		std::sort(used, used + nUsed);
+	const int nKeys = sparse ? nUsed : 65536;
 
 	uint16_t palKey[256];
 	int nPal = 0;
-	for (int v = 0; v < 65536; v++)
+	for (int i = 0; i < nKeys; i++)
 	{
+		const int v = sparse ? used[i] : i;
 		if (!hist[v])
 			continue;
 		if (nPal < 256)
 		{
-			lut[v] = (uint16_t)nPal;
-			palKey[nPal] = (uint16_t)v;
-			paletteCT32[nPal++] = rep[v];
+			palKey[nPal++] = (uint16_t)v;
 		}
 		else
 		{
@@ -194,8 +117,9 @@ int Ps2PalettizeT8Source(const void* pixels, unsigned int npx, Ps2SourcePixelFor
 		{
 			return hist[a] != hist[b] ? hist[a] > hist[b] : a < b;
 		};
-		for (int v = 0; v < 65536; v++)
+		for (int i = 0; i < nKeys; i++)
 		{
+			const int v = sparse ? used[i] : i;
 			if (!hist[v])
 				continue;
 			if (nPal == 256)
@@ -208,60 +132,53 @@ int Ps2PalettizeT8Source(const void* pixels, unsigned int npx, Ps2SourcePixelFor
 			std::push_heap(palKey, palKey + nPal, moreUsed);
 		}
 		std::sort_heap(palKey, palKey + nPal, moreUsed);
-		for (int k = 0; k < nPal; k++)
-		{
-			hist[palKey[k]] = 0;
-			lut[palKey[k]] = (uint16_t)k;
-			paletteCT32[k] = rep[palKey[k]];
-		}
-
-		for (int v = 0; v < 65536; v++)
-		{
-			if (!hist[v])
-				continue;
-			int best = 0;
-			int bestD = 0x7FFFFFFF;
-			for (int k = 0; k < nPal; k++)
-			{
-				int d = Ps2KeyDist((uint16_t)v, palKey[k]);
-				if (d < bestD)
-				{
-					bestD = d;
-					best = k;
-				}
-			}
-			lut[v] = (uint16_t)best;
-		}
 	}
 
+	for (int k = 0; k < nPal; k++)
+		hist[palKey[k]] = kMapped | k;
+	for (int i = 0; i < nKeys; i++)
+	{
+		const int v = sparse ? used[i] : i;
+		if (!hist[v] || (hist[v] & kMapped))
+			continue;
+		int best = 0;
+		int bestD = 0x7FFFFFFF;
+		for (int k = 0; k < nPal; k++)
+		{
+			int d = Ps2KeyDist((uint16_t)v, palKey[k]);
+			if (d < bestD)
+			{
+				bestD = d;
+				best = k;
+			}
+		}
+		hist[v] = kMapped | best;
+	}
+
+	// The palette takes the full color of the first pixel of each of its entries.
+	bool hasColor[256] = {};
 	for (uint32_t p = 0; p < npx; p++)
 	{
 		Ps2DecodeSourcePixel(src + p * bpp, format, bgra);
-		idx[p] = (uint8_t)lut[Ps2Key4444(bgra)];
+		const uint16_t key = Ps2Key4444(bgra);
+		const uint8_t k = (uint8_t)hist[key];
+		idx[p] = k;
+		if (!hasColor[k] && palKey[k] == key)
+		{
+			hasColor[k] = true;
+			paletteCT32[k] = Ps2RgbaToPsmct32(bgra);
+		}
 	}
+
+	// Leave the table clean for the next one.
+	if (sparse)
+	{
+		for (int i = 0; i < nUsed; i++)
+			hist[used[i]] = 0;
+	}
+	else
+		memset(hist, 0, sizeof(hist));
 	return nPal;
-}
-
-int Ps2Ct16Dist(uint16_t a, unsigned int b32)
-{
-	uint16_t b = 0;
-
-	uint8_t r = (b32 >> 0) & 0xFF;
-	uint8_t g = (b32 >> 8) & 0xFF;
-	uint8_t bl = (b32 >> 16) & 0xFF;
-	uint8_t a8 = (b32 >> 24) & 0xFF;
-
-	b |= (r >> 3);
-	b |= (g >> 3) << 5;
-	b |= (bl >> 3) << 10;
-	b |= (a8 >= 128) ? 0x8000 : 0;
-
-	int dr = ((a >> 0) & 31) - ((b >> 0) & 31);
-	int dg = ((a >> 5) & 31) - ((b >> 5) & 31);
-	int db = ((a >> 10) & 31) - ((b >> 10) & 31);
-	int da = ((a >> 15) & 1) - ((b >> 15) & 1);
-
-	return dr*dr + dg*dg + db*db + da*64;
 }
 
 #endif

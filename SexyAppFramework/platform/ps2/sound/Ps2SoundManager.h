@@ -3,7 +3,7 @@
 #ifdef PS2_PLATFORM
 
 // Real sound for the PS2 build. Sound effects (.ogg via stb_vorbis, .wav PCM)
-// are decoded at load time into 22050Hz mono s16 PCM in EE RAM; a dedicated
+// are converted at load time to 22050Hz mono 4-bit ADPCM in EE RAM; a dedicated
 // EE thread software-mixes up to 32 voices (volume/pan/pitch, looping) into a
 // stereo stream fed to the SPU2 through audsrv.
 //
@@ -17,6 +17,8 @@
 #include "sound/SoundInstance.h"
 #include <list>
 
+class ModuleMusic;
+
 namespace Sexy
 {
 
@@ -24,21 +26,23 @@ class Ps2SoundManager;
 
 struct Ps2Sample
 {
-	short*	mPCM;		// 22050Hz mono
+	unsigned char*	mAdpcm;	// 22050Hz mono, low nibble first
 	int		mNumSamples;
-	Ps2Sample() : mPCM(0), mNumSamples(0) {}
+	Ps2Sample() : mAdpcm(0), mNumSamples(0) {}
 };
 
 struct Ps2Voice
 {
 	volatile int	mActive;		// set last by the starter; cleared by the mixer
 	volatile int	mStopRequest;
-	const short*	mData;
+	const unsigned char*	mData;	// ADPCM
 	int				mNumSamples;
-	// 48.16 fixed point sample cursor. Must be 64-bit: a 32-bit 16.16 cursor
-	// wraps at 65535 samples (~3s at 22050Hz), which truncated long sounds
-	// and corrupted looping ones.
-	unsigned long long	mPos;
+	int				mPos;			// sample under the cursor
+	unsigned int	mFrac;			// 0.16, may run past 1 until the next output
+	int				mCurrent;		// the decoded sample at mPos and the one after it
+	int				mNext;
+	int				mPredictor;		// decoder state after mNext
+	int				mStepIndex;
 	unsigned int	mStep;			// 16.16 playback step (pitch)
 	volatile int	mVolL;			// 0..4096
 	volatile int	mVolR;			// 0..4096
@@ -129,6 +133,10 @@ public:
 
 // Takes ownership of theOggData (malloc'd); frees it on stop/failure.
 bool Ps2MusicPlay(unsigned char* theOggData, int theSize, bool theLoop);
+// Same for tracker music, owned and deleted by the stream too.
+bool Ps2MusicPlayModule(ModuleMusic* theModule);
+// The tracker music playing, to drive its layers; null with OGG or in silence.
+ModuleMusic* Ps2MusicGetModule();
 void Ps2MusicStop();
 void Ps2MusicSetPaused(bool thePaused);
 bool Ps2MusicIsPlaying();

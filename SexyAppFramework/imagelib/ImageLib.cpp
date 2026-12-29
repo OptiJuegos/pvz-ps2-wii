@@ -2059,6 +2059,8 @@ Image* ImageLib::GetImage(const std::string& theFilename, bool lookForAlphaImage
 
 static bool GetPNGDims(const std::string& theFileName, int& theWidth, int& theHeight)
 {
+	if (gPakInterface->GetImageDims(theFileName.c_str(), theWidth, theHeight))
+		return true;
 	PFILE* fp = p_fopen(theFileName.c_str(), "rb");
 	if (fp == NULL)
 		return false;
@@ -2078,6 +2080,8 @@ static bool GetPNGDims(const std::string& theFileName, int& theWidth, int& theHe
 
 static bool GetJPEGDims(const std::string& theFileName, int& theWidth, int& theHeight)
 {
+	if (gPakInterface->GetImageDims(theFileName.c_str(), theWidth, theHeight))
+		return true;
 	PFILE* fp = p_fopen(theFileName.c_str(), "rb");
 	if (fp == NULL)
 		return false;
@@ -2129,6 +2133,8 @@ static bool GetJPEGDims(const std::string& theFileName, int& theWidth, int& theH
 
 static bool GetTGADims(const std::string& theFileName, int& theWidth, int& theHeight)
 {
+	if (gPakInterface->GetImageDims(theFileName.c_str(), theWidth, theHeight))
+		return true;
 	PFILE* fp = p_fopen(theFileName.c_str(), "rb");
 	if (fp == NULL)
 		return false;
@@ -2146,6 +2152,8 @@ static bool GetTGADims(const std::string& theFileName, int& theWidth, int& theHe
 
 static bool GetGIFDims(const std::string& theFileName, int& theWidth, int& theHeight)
 {
+	if (gPakInterface->GetImageDims(theFileName.c_str(), theWidth, theHeight))
+		return true;
 	PFILE* fp = p_fopen(theFileName.c_str(), "rb");
 	if (fp == NULL)
 		return false;

@@ -11,6 +11,7 @@
 #include "Ps2RenderStats.h"
 #include "Common.h"
 #include "graphics/TriVertex.h"
+#include "misc/LoadingLabel.h"
 
 extern GSGLOBAL* gsGlobal;
 
@@ -313,6 +314,53 @@ void Ps2GsRendererSyncQueue()
 	Ps2GsCommandSyncFinish();
 }
 
+void PlatformDrawLoadingLabel()
+{
+	// Straight to the GS, as points on the buffer being shown. The frame being built
+	// uses the other drawing context, and every flip sets up both again.
+	const int context = 1 - (gsGlobal->PrimContext & 1);
+	const uint32_t shown = gsGlobal->ScreenBuffer[(gsGlobal->ActiveBuffer ^ 1) & 1];
+	const int left = gsGlobal->Width * 19 / 20 - LOADING_LABEL_WIDTH;
+	const int top = gsGlobal->Height / 20;
+
+	const int kSetup = 4;		// quadwords: a tag and three registers
+	const int kMaxPoints = 256;	// a quadword each, after their own tag
+	static u64 packet[(kSetup + 1 + kMaxPoints) * 2] __attribute__((aligned(64)));
+	packet[0] = GIF_TAG(3, 1, 0, 0, GSKIT_GIF_FLG_PACKED, 1);
+	packet[1] = GIF_AD;
+	packet[2] = GS_SETREG_FRAME_1(shown / 8192, gsGlobal->Width / 64, gsGlobal->PSM, 0);
+	packet[3] = GS_FRAME_1 + context;
+	packet[4] = GS_SETREG_ALPHA(0, 1, 0, 1, 0);
+	packet[5] = GS_ALPHA_1 + context;
+	packet[6] = GS_SETREG_PRIM(GS_PRIM_PRIM_POINT, 0, 0, 0, 1, 0, 0, context, 0);
+	packet[7] = GS_PRIM;
+
+	int points = 0;
+	for (int i = 0; i < LOADING_LABEL_WIDTH * LOADING_LABEL_HEIGHT; ++i)
+	{
+		const int x = i % LOADING_LABEL_WIDTH, y = i / LOADING_LABEL_WIDTH;
+		int grey, alpha;
+		LoadingLabelPixel(x, y, grey, alpha);
+		if (alpha > 1)
+		{
+			u64* point = packet + (kSetup + 1 + points++) * 2;
+			point[0] = GS_SETREG_RGBAQ(grey, grey, grey, alpha >> 1, 0);
+			point[1] = GS_SETREG_XYZ2(gsGlobal->OffsetX + ((left + x) << 4),
+				gsGlobal->OffsetY + ((top + y) << 4), 0xFFFF);
+		}
+		if (points == kMaxPoints || (points > 0 && i == LOADING_LABEL_WIDTH * LOADING_LABEL_HEIGHT - 1))
+		{
+			packet[kSetup * 2] = GIF_TAG(points, 1, 0, 0, GSKIT_GIF_FLG_REGLIST, 2);
+			packet[kSetup * 2 + 1] = GS_RGBAQ | (GS_XYZ2 << 4);
+			dmaKit_wait_fast();
+			SyncDCache(packet, packet + (kSetup + 1 + points) * 2);
+			dmaKit_send(DMA_CHANNEL_GIF, packet, kSetup + 1 + points);
+			dmaKit_wait_fast();
+			points = 0;
+		}
+	}
+}
+
 void Ps2GsRendererPresent()
 {
 	if (!gsGlobal)
@@ -336,6 +384,7 @@ void Ps2GsRendererPresent()
 		gsKit_sync_flip(gsGlobal);
 	}
 	*kGsCsr = kVsyncInterrupt;
+	LoadingLabelFrameShown();
 
 	// Latch the residency counters for the frame that just finished.
 	ps2_dbg_texture_frame_reset();

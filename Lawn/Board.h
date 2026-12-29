@@ -1,6 +1,7 @@
 #ifndef __BOARD_H__
 #define __BOARD_H__
 
+#include <vector>
 #include "../ConstEnums.h"
 #include "../Sexy.TodLib/DataArray.h"
 #include "widget/Widget.h"
@@ -314,6 +315,13 @@ public:
 	void							RebuildPlantGridCache();
 #endif
 	/*inline*/ int					CountSunFlowers();
+	// The living plants of a row, in the order of IteratePlants. On consoles the list is
+	// shared: leave the loop after adding, moving or killing a plant.
+#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+	const std::vector<Plant*>&		GetPlantsInRow(int theRow);
+#else
+	std::vector<Plant*>				GetPlantsInRow(int theRow);
+#endif
 	int								GetSeedPacketPositionX(int theIndex);
 	void							AddGraveStones(int theGridX, int theCount, MTRand& theLevelRNG);
 	int								GetGraveStoneCount();

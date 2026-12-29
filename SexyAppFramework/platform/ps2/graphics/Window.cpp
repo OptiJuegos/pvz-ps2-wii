@@ -45,15 +45,17 @@ static void InitPs2GsKit()
 	gsGlobal = gsKit_init_global_custom(1024 * 1024, 32 * 1024);
 	bool isPal = graph_get_region() == GRAPH_MODE_PAL;
 	gsGlobal->Mode = isPal ? GS_MODE_PAL : GS_MODE_NTSC;
-	// FRAME (not FIELD): with FIELD rendering, anything that moves shears into
-	// horizontal comb strips (visible on the drifting menu clouds). FRAME mode
-	// renders/display the full progressive buffer per vsync.
+	// FIELD with every line of the picture in the buffer: each field shows its own
+	// half of them. FRAME shows the same 224 lines in both, too few to read text.
 	gsGlobal->Interlace = GS_INTERLACED;
-	gsGlobal->Field = GS_FRAME;
+	gsGlobal->Field = GS_FIELD;
 	gsGlobal->Width = 640;
-	gsGlobal->Height = isPal ? 256 : 224;
+	gsGlobal->Height = isPal ? 512 : 448;
 	// CT32 framebuffer: a CT16 target quantizes the final image to 5 bits per
 	// channel, which banded the sky gradients no matter the texture quality.
+	// The two buffers leave 1.8 MB of VRAM for textures, enough only while the art
+	// is stored at half size (PS2_GS_TEXTURE_SHRINK_SHIFT): at full size it does
+	// not fit and a level drops to 12 fps.
 	gsGlobal->PSM = GS_PSM_CT32;
 	gsGlobal->PSMZ = GS_PSMZ_16S;
 	gsGlobal->DoubleBuffering = GS_SETTING_ON;

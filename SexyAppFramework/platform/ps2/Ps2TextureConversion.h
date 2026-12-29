@@ -108,9 +108,7 @@ static inline uint16_t Ps2RgbaToPsmct16(const uint8_t* src)
 int Ps2ClutCsm1Pos(int index);
 int Ps2ClutCsm1PosT4(int index);
 void Ps2PackT4Indices(const uint8_t* indices, unsigned int npx, uint8_t* packed);
-int Ps2PalettizeT8(const uint8_t* src, unsigned int npx, uint8_t* idx, unsigned int* paletteCT32);
 int Ps2PalettizeT8Source(const void* src, unsigned int npx, Ps2SourcePixelFormat format,
 	uint8_t* idx, unsigned int* paletteCT32);
-int Ps2Ct16Dist(uint16_t a, unsigned int b32);
 
 #endif

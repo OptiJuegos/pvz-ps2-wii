@@ -4164,10 +4164,9 @@ Plant* Zombie::IsStandingOnSpikeweed()
 
     Rect aZombieRect = GetZombieRect();
 
-    Plant* aPlant = nullptr;
-    while (mBoard->IteratePlants(aPlant))
+    for (Plant* aPlant : mBoard->GetPlantsInRow(mRow))
     {
-        if (aPlant->mRow == mRow && aPlant->IsSpiky() && !aPlant->NotOnGround() && (!mOnHighGround || aPlant->IsOnHighGround()))
+        if (aPlant->IsSpiky() && !aPlant->NotOnGround() && (!mOnHighGround || aPlant->IsOnHighGround()))
         {
             Rect aPlantAttackRect = aPlant->GetPlantAttackRect(PlantWeapon::WEAPON_PRIMARY);
             if (GetRectOverlap(aPlantAttackRect, aZombieRect) > 0)
@@ -6408,16 +6407,12 @@ Plant* Zombie::FindPlantTarget(ZombieAttackType theAttackType)
 {
     Rect aAttackRect = GetZombieAttackRect();
 
-    Plant* aPlant = nullptr;
-    while (mBoard->IteratePlants(aPlant))
+    for (Plant* aPlant : mBoard->GetPlantsInRow(mRow))
     {
-        if (aPlant->mRow == mRow)
+        Rect aPlantRect = aPlant->GetPlantRect();
+        if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType))
         {
-            Rect aPlantRect = aPlant->GetPlantRect();
-            if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType))
-            {
-                return aPlant;
-            }
+            return aPlant;
         }
     }
 
@@ -6560,17 +6555,13 @@ void Zombie::CheckSquish(ZombieAttackType theAttackType)
 {
     Rect aAttackRect = GetZombieAttackRect();
 
-    Plant* aPlant = nullptr;
-    while (mBoard->IteratePlants(aPlant))
+    for (Plant* aPlant : mBoard->GetPlantsInRow(mRow))
     {
-        if (aPlant->mRow == mRow)
+        Rect aPlantRect = aPlant->GetPlantRect();
+        if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType) && !aPlant->IsSpiky())
         {
-            Rect aPlantRect = aPlant->GetPlantRect();
-            if (GetRectOverlap(aAttackRect, aPlantRect) >= 20 && CanTargetPlant(aPlant, theAttackType) && !aPlant->IsSpiky())
-            {
-                SquishAllInSquare(aPlant->mPlantCol, aPlant->mRow, theAttackType);
-                break;
-            }
+            SquishAllInSquare(aPlant->mPlantCol, aPlant->mRow, theAttackType);
+            break;
         }
     }
 
@@ -8477,6 +8468,9 @@ bool Zombie::IsTangleKelpTarget()
 {
     if (mZombieHeight == ZombieHeight::HEIGHT_DRAGGED_UNDER)
         return true;
+    // Tangle kelp only grows on water.
+    if (!mBoard->StageHasPool())
+        return false;
 
     Plant* aPlant = nullptr;
     while (mBoard->IteratePlants(aPlant))

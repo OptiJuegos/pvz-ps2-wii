@@ -66,6 +66,8 @@ struct ReanimatorAttacherCache
 	unsigned short mTrackNameLength;
 	unsigned char mLoopType;
 	unsigned char mValid;
+	int mFrameStart;
+	int mFrameCount;	// of mTrackName; 0 until first needed
 };
 
 static const unsigned int REANIMATOR_ATTACHER_CACHE_SIZE = 256U;
@@ -2048,6 +2050,7 @@ static void ReanimatorParseAttacherCached(const char* theText, ReanimatorAttache
 	theCache.mAnimRate = 12.0f;
 	theCache.mLoopType = (unsigned char)ReanimLoopType::REANIM_LOOP;
 	theCache.mValid = 1;
+	theCache.mFrameCount = 0;
 
 	if (theText == nullptr)
 		return;
@@ -2359,8 +2362,10 @@ void Reanimation::UpdateAttacherTrack(int theTrackIndex)
 #if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
 	if (aAttacherInfo.mTrackNameLength != 0)  // 如果定义了附属动画的动作轨道
 	{
-		int aAnimFrameStart, aAnimFrameCount;
-		ReanimatorGetFramesForLayerSpan(aAttachReanim, aAttacherInfo.mTrackName, aAttacherInfo.mTrackNameLength, aAnimFrameStart, aAnimFrameCount);
+		// Every attached animation asks on every update, and the answer never changes.
+		if (aAttacherInfo.mFrameCount == 0)
+			ReanimatorGetFramesForLayerSpan(aAttachReanim, aAttacherInfo.mTrackName, aAttacherInfo.mTrackNameLength, aAttacherInfo.mFrameStart, aAttacherInfo.mFrameCount);
+		const int aAnimFrameStart = aAttacherInfo.mFrameStart, aAnimFrameCount = aAttacherInfo.mFrameCount;
 		if (aAttachReanim->mFrameStart != aAnimFrameStart || aAttachReanim->mFrameCount != aAnimFrameCount)
 		{
 			aAttachReanim->StartBlend(20);

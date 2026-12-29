@@ -6,6 +6,9 @@
 #include "graphics/GLImage.h"
 #include "misc/AutoCrit.h"
 #include "fcaseopen/fcaseopen.h"
+#ifdef PS2_PLATFORM
+#include "platform/ps2/graphics/Ps2GraphicsInterface.h"
+#endif
 #ifdef WII_PLATFORM
 #include "platform/wii/WiiEarlyInit.h" // wiiLog for the Prepare() branch probe
 #endif
@@ -181,15 +184,14 @@ FontData::FontData()
 
 FontData::~FontData()
 {
-	DataElementMap::iterator anItr = mDefineMap.begin();
-	while (anItr != mDefineMap.end())
-	{
-		std::string aDefineName = anItr->first;
-		DataElement* aDataElement = anItr->second;
+	FreeDefines();
+}
 
-		delete aDataElement;
-		++anItr;
-	}
+void FontData::FreeDefines()
+{
+	for (auto& aDefine : mDefineMap)
+		delete aDefine.second;
+	mDefineMap.clear();
 }
 
 void FontData::Ref()
@@ -637,6 +639,9 @@ bool FontData::HandleCommand(const ListDataElement& theParams)
 				{
 					if (isNew)
 						anImage->Palletize();
+#ifdef PS2_PLATFORM
+					((MemoryImage*)anImage)->mD3DFlags |= D3DImageFlag_FullResolution;
+#endif
 					aLayer->mImage = anImage;
 				}
 				else
@@ -1108,6 +1113,7 @@ bool FontData::Load(SexyAppBase* theSexyApp, const std::string& theFontDescFileN
 	mSourceFile = theFontDescFileName;
 
 	mInitialized = LoadDescriptor(theFontDescFileName); ;
+	FreeDefines();	// only the descriptor itself refers to them, and they are over 1 MB in all
 
 	return !hasErrors;
 }
@@ -1607,7 +1613,7 @@ int ImageFont::CharWidth(SexyChar theChar)
 }
 
 CritSect gRenderCritSec;
-static const int POOL_SIZE = 4096;
+static const int POOL_SIZE = 1024;	// characters times layers, in one call
 static RenderCommand gRenderCommandPool[POOL_SIZE];
 static RenderCommand* gRenderTail[256];
 static RenderCommand* gRenderHead[256];

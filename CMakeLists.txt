@@ -48,6 +48,13 @@ list(REMOVE_ITEM SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/Sexy.TodLib/TodDrawTriangleInc.cpp
 )
 
+# Tracker music for the platforms without SDL_mixer. See tools/musicbank.
+set(MODULE_MUSIC_SOURCES
+	${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/sound/module/ModuleBank.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/sound/module/ModuleMusic.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/sound/module/ModulePlayer.cpp
+)
+
 set(NO_GLEW OFF)
 set(LOW_MEMORY OFF)
 set(DOWNSCALE_COUNT 1)
@@ -77,6 +84,7 @@ if(NINTENDO_WII)
 		${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/platform/wii/WiiCursor.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/platform/wii/gx_wii.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/platform/wii/sound/WiiSoundManager.cpp
+		${MODULE_MUSIC_SOURCES}
 		# The on-screen keyboard is shared with PS2 now and lives in
 		# SexyAppFramework/widget, which the common glob already picks up.
 		${WII_OPENGX_SOURCES}
@@ -148,6 +156,7 @@ elseif(PS2)
 		${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/platform/ps2/Input.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/platform/ps2/Ps2PvzServices.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/SexyAppFramework/platform/ps2/sound/Ps2SoundManager.cpp
+		${MODULE_MUSIC_SOURCES}
 		${PS2_IRX_BLOBS}
 	)
 	list(APPEND PLAT_INCLUDES
@@ -352,6 +361,17 @@ elseif (PS2)
 			COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:re-plants-vs-zombies> $<TARGET_FILE_DIR:re-plants-vs-zombies>/pvz_ps2_syms.elf
 			COMMAND ${PS2_STRIP} --strip-all $<TARGET_FILE:re-plants-vs-zombies>
 			COMMENT "Saving pvz_ps2_syms.elf + stripping pvz_ps2.elf"
+		)
+	endif()
+	find_program(PS2_PACKER ps2-packer HINTS "$ENV{PS2DEV}/bin" NO_CMAKE_FIND_ROOT_PATH)
+	if (PS2_PACKER)
+		# Half the size, so launchers read it from USB in half the time. LZ4 because
+		# LZMA takes longer to unpack than it saves. The packer looks for its stubs
+		# relative to the working directory.
+		add_custom_command(TARGET re-plants-vs-zombies POST_BUILD
+			COMMAND ${PS2_PACKER} -p lz4 $<TARGET_FILE:re-plants-vs-zombies> $<TARGET_FILE_DIR:re-plants-vs-zombies>/pvz_ps2_packed.elf
+			WORKING_DIRECTORY "$ENV{PS2DEV}/share/ps2-packer"
+			COMMENT "Packing pvz_ps2_packed.elf"
 		)
 	endif()
 elseif (NINTENDO_SWITCH)

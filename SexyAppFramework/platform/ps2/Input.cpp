@@ -35,7 +35,7 @@ static void EnsureCursorInitialized()
 		return;
 
 	const float screenW = gsGlobal ? (float)gsGlobal->Width : 640.0f;
-	const float screenH = gsGlobal ? (float)gsGlobal->Height : 224.0f;
+	const float screenH = gsGlobal ? (float)gsGlobal->Height : 448.0f;
 	sCursorX = screenW * 0.5f;
 	sCursorY = screenH * 0.5f;
 	sCursorInitialized = true;
@@ -220,13 +220,13 @@ static void SendKeyTransitions(SexyAppBase* app, unsigned short pressed, unsigne
 	}
 }
 
-// The framebuffer has non-square pixels (e.g. 640x224 scanned out as 4:3), so
+// The framebuffer has non-square pixels (e.g. 640x448 scanned out as 4:3), so
 // vertical displacements are scaled by this factor to keep the on-screen
 // cursor speed uniform. Applies to both pad steps and mouse deltas.
 static float AspectY()
 {
 	const float screenW = gsGlobal ? (float)gsGlobal->Width : 640.0f;
-	const float screenH = gsGlobal ? (float)gsGlobal->Height : 224.0f;
+	const float screenH = gsGlobal ? (float)gsGlobal->Height : 448.0f;
 	return (screenH / screenW) * (4.0f / 3.0f);
 }
 
@@ -236,7 +236,7 @@ static void SetCursorPos(SexyAppBase* app, float x, float y)
 {
 	EnsureCursorInitialized();
 	const float screenW = gsGlobal ? (float)gsGlobal->Width : 640.0f;
-	const float screenH = gsGlobal ? (float)gsGlobal->Height : 224.0f;
+	const float screenH = gsGlobal ? (float)gsGlobal->Height : 448.0f;
 	if (x < 0.0f) x = 0.0f;
 	if (y < 0.0f) y = 0.0f;
 	if (x > screenW - 1.0f) x = screenW - 1.0f;

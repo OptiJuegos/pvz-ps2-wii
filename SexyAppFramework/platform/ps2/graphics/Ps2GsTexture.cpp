@@ -2,6 +2,7 @@
 
 #include "Ps2GsTexture.h"
 
+#include <algorithm>
 #include <gsCore.h>
 #include <gsTexture.h>
 #include <malloc.h>
@@ -162,19 +163,19 @@ static size_t Ps2GsTextureAlignedIndexBytes(size_t bytes)
 	return (bytes + 15u) & ~15u;
 }
 
-static uint8_t Ps2GsTextureChooseShrink(int width, int height)
+static uint8_t Ps2GsTextureChooseShrink(int width, int height, bool fullResolution)
 {
-	if (PS2_GS_TEXTURE_SHRINK_SHIFT <= 0)
+	if (fullResolution || PS2_GS_TEXTURE_SHRINK_SHIFT <= 0)
 		return 0;
 	const int block = 1 << PS2_GS_TEXTURE_SHRINK_SHIFT;
 	return (width >= block && height >= block) ? PS2_GS_TEXTURE_SHRINK_SHIFT : 0;
 }
 
-static bool Ps2GsTextureDownscale(const void* pixels, int width, int height, int pitchBytes,
-	Ps2SourcePixelFormat format, uint8_t shrink, uint8_t** outputPixels, int* outputWidth, int* outputHeight)
+static bool Ps2GsTextureDownscale(const void* pixels, int sourceWidth, int sourceHeight, int pitchBytes,
+	Ps2SourcePixelFormat format, int width, int height, uint8_t shrink, uint8_t** outputPixels, int* outputWidth, int* outputHeight)
 {
 	const int bytesPerPixel = Ps2SourcePixelBytes(format);
-	if (!pixels || width <= 0 || height <= 0 || pitchBytes < width * bytesPerPixel)
+	if (!pixels || sourceWidth <= 0 || sourceHeight <= 0 || pitchBytes < sourceWidth * bytesPerPixel)
 		return false;
 
 	if (shrink == 0)
@@ -185,9 +186,9 @@ static bool Ps2GsTextureDownscale(const void* pixels, int width, int height, int
 			return false;
 		for (int y = 0; y < height; ++y)
 		{
-			const uint8_t* src = (const uint8_t*)pixels + y * pitchBytes;
+			const uint8_t* src = (const uint8_t*)pixels + std::min(y, sourceHeight - 1) * pitchBytes;
 			for (int x = 0; x < width; ++x)
-				Ps2DecodeSourcePixel(src + x * bytesPerPixel, format, converted + (y * width + x) * 4);
+				Ps2DecodeSourcePixel(src + std::min(x, sourceWidth - 1) * bytesPerPixel, format, converted + (y * width + x) * 4);
 		}
 		*outputPixels = converted;
 		*outputWidth = width;
@@ -204,8 +205,28 @@ static bool Ps2GsTextureDownscale(const void* pixels, int width, int height, int
 
 	for (int y = 0; y < targetHeight; ++y)
 	{
+		// The same average as below, without divisions, where the alphas are equal.
+		const bool fast = format == PS2_SRC_BGRA8888 && block == 2 && y * 2 + 1 < sourceHeight;
+		const uint32_t* top = fast ? (const uint32_t*)((const uint8_t*)pixels + y * 2 * pitchBytes) : NULL;
+		const uint32_t* bottom = fast ? (const uint32_t*)((const uint8_t*)top + pitchBytes) : NULL;
 		for (int x = 0; x < targetWidth; ++x)
 		{
+			if (fast && x * 2 + 1 < sourceWidth)
+			{
+				const uint32_t a = top[x * 2], b = top[x * 2 + 1], c = bottom[x * 2], d = bottom[x * 2 + 1];
+				if ((((a ^ b) | (a ^ c) | (a ^ d)) >> 24) == 0)
+				{
+					uint32_t average = a;
+					if ((a >> 24) != 0)
+					{
+						const uint32_t redBlue = (a & 0xFF00FF) + (b & 0xFF00FF) + (c & 0xFF00FF) + (d & 0xFF00FF);
+						const uint32_t green = (a & 0xFF00) + (b & 0xFF00) + (c & 0xFF00) + (d & 0xFF00);
+						average = (a & 0xFF000000u) | ((redBlue >> 2) & 0xFF00FF) | ((green >> 2) & 0xFF00);
+					}
+					((uint32_t*)converted)[y * targetWidth + x] = average;
+					continue;
+				}
+			}
 			uint32_t sumAlpha = 0;
 			uint32_t weightedBlue = 0;
 			uint32_t weightedGreen = 0;
@@ -218,14 +239,14 @@ static bool Ps2GsTextureDownscale(const void* pixels, int width, int height, int
 				const int sy = y * block + by;
 				if (sy >= height)
 					break;
-				const uint8_t* row = (const uint8_t*)pixels + sy * pitchBytes;
+				const uint8_t* row = (const uint8_t*)pixels + std::min(sy, sourceHeight - 1) * pitchBytes;
 				for (int bx = 0; bx < block; ++bx)
 				{
 					const int sx = x * block + bx;
 					if (sx >= width)
 						break;
 					uint8_t bgra[4];
-					Ps2DecodeSourcePixel(row + sx * bytesPerPixel, format, bgra);
+					Ps2DecodeSourcePixel(row + std::min(sx, sourceWidth - 1) * bytesPerPixel, format, bgra);
 					if (samples == 0)
 						memcpy(first, bgra, sizeof(first));
 					sumAlpha += bgra[3];
@@ -263,13 +284,11 @@ static bool Ps2GsTextureDownscale(const void* pixels, int width, int height, int
 	return true;
 }
 
-static bool Ps2GsTextureFinishBuild(Ps2GsTexture* texture, uint8_t* indices, uint32_t* clut,
+// Takes ownership of indices.
+static bool Ps2GsTextureFinishBuild(Ps2GsTexture* texture, uint8_t* indices,
 	const unsigned int* linearPalette, int paletteCount,
 	int logicalWidth, int logicalHeight, int storedWidth, int storedHeight, uint8_t shrink)
 {
-	if (!texture || !indices || !clut || !linearPalette || paletteCount <= 0)
-		return false;
-
 	// A palette that fits in 16 entries stores losslessly as PSMT4: half the
 	// index bytes, and a 256-byte CLUT block instead of 1 KiB. Wider palettes
 	// stay PSMT8 because quantizing them further would be visible.
@@ -278,7 +297,13 @@ static bool Ps2GsTextureFinishBuild(Ps2GsTexture* texture, uint8_t* indices, uin
 
 	// The CSM1 layout depends on the format, so the palette arrives linear and
 	// is placed here rather than by the callers.
-	memset(clut, 0, 256 * sizeof(uint32_t));
+	uint32_t* clut = (uint32_t*)memalign(64, clutEntries * sizeof(uint32_t));
+	if (!clut)
+	{
+		free(indices);
+		return false;
+	}
+	memset(clut, 0, clutEntries * sizeof(uint32_t));
 	for (int i = 0; i < paletteCount; ++i)
 		clut[useT4 ? Ps2ClutCsm1PosT4(i) : Ps2ClutCsm1Pos(i)] = linearPalette[i];
 
@@ -286,7 +311,15 @@ static bool Ps2GsTextureFinishBuild(Ps2GsTexture* texture, uint8_t* indices, uin
 	{
 		// Packing shrinks the buffer in place; the destination byte index never
 		// runs ahead of the indices still to be read.
-		Ps2PackT4Indices(indices, (unsigned int)(storedWidth * storedHeight), indices);
+		const unsigned int pixelCount = (unsigned int)(storedWidth * storedHeight);
+		Ps2PackT4Indices(indices, pixelCount, indices);
+		const size_t packedBytes = Ps2GsTextureAlignedIndexBytes((pixelCount + 1) / 2);
+		if (uint8_t* packed = (uint8_t*)memalign(64, packedBytes))
+		{
+			memcpy(packed, indices, (pixelCount + 1) / 2);
+			free(indices);
+			indices = packed;
+		}
 	}
 
 	texture->mIndices = indices;
@@ -337,29 +370,26 @@ void Ps2GsTextureRelease(Ps2GsTexture* texture)
 	Ps2GsTextureInit(texture);
 }
 
-bool Ps2GsTextureSetPixels(Ps2GsTexture* texture, const void* pixels, int width, int height,
-	int pitchBytes, Ps2SourcePixelFormat format)
+bool Ps2GsTextureSetPixels(Ps2GsTexture* texture, const void* pixels, int sourceWidth, int sourceHeight,
+	int pitchBytes, Ps2SourcePixelFormat format, int width, int height, bool fullResolution)
 {
 	if (!texture || !pixels || width <= 0 || height <= 0)
 		return false;
 
-	const uint8_t shrink = Ps2GsTextureChooseShrink(width, height);
+	const uint8_t shrink = Ps2GsTextureChooseShrink(width, height, fullResolution);
 	uint8_t* converted = NULL;
 	int storedWidth = 0;
 	int storedHeight = 0;
-	if (!Ps2GsTextureDownscale(pixels, width, height, pitchBytes, format, shrink,
+	if (!Ps2GsTextureDownscale(pixels, sourceWidth, sourceHeight, pitchBytes, format, width, height, shrink,
 		&converted, &storedWidth, &storedHeight))
 		return false;
 
 	const unsigned int pixelCount = (unsigned int)(storedWidth * storedHeight);
 	const size_t indexBytes = Ps2GsTextureAlignedIndexBytes(pixelCount);
 	uint8_t* indices = (uint8_t*)memalign(64, indexBytes);
-	uint32_t* clut = (uint32_t*)memalign(64, 256 * sizeof(uint32_t));
-	if (!indices || !clut)
+	if (!indices)
 	{
 		free(converted);
-		free(indices);
-		free(clut);
 		return false;
 	}
 	memset(indices, 0, indexBytes);
@@ -371,44 +401,38 @@ bool Ps2GsTextureSetPixels(Ps2GsTexture* texture, const void* pixels, int width,
 	{
 		free(converted);
 		free(indices);
-		free(clut);
 		return false;
 	}
 	free(converted);
 
 	Ps2GsTextureRelease(texture);
-	return Ps2GsTextureFinishBuild(texture, indices, clut, linearPalette, paletteCount,
+	return Ps2GsTextureFinishBuild(texture, indices, linearPalette, paletteCount,
 		width, height, storedWidth, storedHeight, shrink);
 }
 
-bool Ps2GsTextureSetIndexed(Ps2GsTexture* texture, const uint8_t* indices, int width, int height,
-	int pitch, const uint32_t* palette, int paletteCount)
+bool Ps2GsTextureSetIndexed(Ps2GsTexture* texture, const uint8_t* indices, int sourceWidth, int sourceHeight,
+	int pitch, const uint32_t* palette, int paletteCount, int width, int height, bool fullResolution)
 {
-	if (!texture || !indices || !palette || width <= 0 || height <= 0 || pitch < width)
+	if (!texture || !indices || !palette || sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0 || pitch < sourceWidth)
 		return false;
 
-	const uint8_t shrink = Ps2GsTextureChooseShrink(width, height);
+	const uint8_t shrink = Ps2GsTextureChooseShrink(width, height, fullResolution);
 	const int block = 1 << shrink;
 	const int storedWidth = (width + block - 1) >> shrink;
 	const int storedHeight = (height + block - 1) >> shrink;
 	const size_t indexBytes = Ps2GsTextureAlignedIndexBytes((size_t)storedWidth * storedHeight);
 	uint8_t* storedIndices = (uint8_t*)memalign(64, indexBytes);
-	uint32_t* clut = (uint32_t*)memalign(64, 256 * sizeof(uint32_t));
-	if (!storedIndices || !clut)
-	{
-		free(storedIndices);
-		free(clut);
+	if (!storedIndices)
 		return false;
-	}
 
 	memset(storedIndices, 0, indexBytes);
 	int highestIndex = 0;
 	for (int y = 0; y < storedHeight; ++y)
 	{
-		const int sy = y * block < height ? y * block : height - 1;
+		const int sy = std::min(y * block, sourceHeight - 1);
 		for (int x = 0; x < storedWidth; ++x)
 		{
-			const int sx = x * block < width ? x * block : width - 1;
+			const int sx = std::min(x * block, sourceWidth - 1);
 			const uint8_t value = indices[sy * pitch + sx];
 			if ((int)value > highestIndex)
 				highestIndex = (int)value;
@@ -439,7 +463,7 @@ bool Ps2GsTextureSetIndexed(Ps2GsTexture* texture, const uint8_t* indices, int w
 		paletteCount = highestIndex + 1;
 
 	Ps2GsTextureRelease(texture);
-	return Ps2GsTextureFinishBuild(texture, storedIndices, clut, linearPalette, paletteCount,
+	return Ps2GsTextureFinishBuild(texture, storedIndices, linearPalette, paletteCount,
 		width, height, storedWidth, storedHeight, shrink);
 }
 

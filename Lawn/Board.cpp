@@ -52,6 +52,7 @@ bool gShownMoreSunTutorial = false;
 static Board* gPlantGridCacheBoard = nullptr;
 static PlantsOnLawn gPlantGridCache[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
 static bool gPlantGridCacheDirty = true;
+static Board* gPlantRowsBoard = nullptr; // null when out of date
 static RenderItem gRenderSortScratch[MAX_RENDER_ITEMS];
 #endif
 
@@ -2282,10 +2283,9 @@ Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 // GOTY @Patoke: 0x40FBA0
 Plant* Board::GetPumpkinAt(int theGridX, int theGridY)
 {
-	Plant* aPlant = nullptr;
-	while (IteratePlants(aPlant))
+	for (Plant* aPlant : GetPlantsInRow(theGridY))
 	{
-		if (aPlant->mPlantCol == theGridX && aPlant->mRow == theGridY && !aPlant->NotOnGround() && aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+		if (aPlant->mPlantCol == theGridX && !aPlant->NotOnGround() && aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 		{
 			return aPlant;
 		}
@@ -2296,10 +2296,9 @@ Plant* Board::GetPumpkinAt(int theGridX, int theGridY)
 //0x40D220
 Plant* Board::GetFlowerPotAt(int theGridX, int theGridY)
 {
-	Plant* aPlant = nullptr;
-	while (IteratePlants(aPlant))
+	for (Plant* aPlant : GetPlantsInRow(theGridY))
 	{
-		if (aPlant->mPlantCol == theGridX && aPlant->mRow == theGridY && !aPlant->NotOnGround() && aPlant->mSeedType == SeedType::SEED_FLOWERPOT)
+		if (aPlant->mPlantCol == theGridX && !aPlant->NotOnGround() && aPlant->mSeedType == SeedType::SEED_FLOWERPOT)
 		{
 			return aPlant;
 		}
@@ -2307,11 +2306,45 @@ Plant* Board::GetFlowerPotAt(int theGridX, int theGridY)
 	return nullptr;
 }
 
-#if defined(PS2_PLATFORM) || defined(WII_PLATFORM)
+#if !defined(PS2_PLATFORM) && !defined(WII_PLATFORM)
+std::vector<Plant*> Board::GetPlantsInRow(int theRow)
+{
+	std::vector<Plant*> aRow;
+	Plant* aPlant = nullptr;
+	while (IteratePlants(aPlant))
+	{
+		if (aPlant->mRow == theRow)
+			aRow.push_back(aPlant);
+	}
+	return aRow;
+}
+#else
+const std::vector<Plant*>& Board::GetPlantsInRow(int theRow)
+{
+	// Every zombie asks several times per update: going over the whole lawn each time
+	// was a third of the CPU with 80 zombies. The extra row stays empty, for squares
+	// outside the lawn.
+	static std::vector<Plant*> sRows[MAX_GRID_SIZE_Y + 1];
+	if (gPlantRowsBoard != this)
+	{
+		gPlantRowsBoard = this;
+		for (std::vector<Plant*>& aRow : sRows)
+			aRow.clear();
+		Plant* aPlant = nullptr;
+		while (IteratePlants(aPlant))
+		{
+			if (aPlant->mRow >= 0 && aPlant->mRow < MAX_GRID_SIZE_Y)
+				sRows[aPlant->mRow].push_back(aPlant);
+		}
+	}
+	return sRows[theRow >= 0 && theRow < MAX_GRID_SIZE_Y ? theRow : MAX_GRID_SIZE_Y];
+}
+
 void Board::InvalidatePlantGridCache()
 {
 	gPlantGridCacheBoard = this;
 	gPlantGridCacheDirty = true;
+	gPlantRowsBoard = nullptr;
 }
 
 void Board::RebuildPlantGridCache()

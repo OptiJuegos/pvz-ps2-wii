@@ -25,6 +25,11 @@ bool Sexy::Quantize8Bit(const uint32_t* theSrcBits, int theWidth, int theHeight,
 	for (int anIdx = 1; anIdx < aSize; anIdx++)
 	{
 		uint32_t aColor = theSrcBits[anIdx];		
+		if (aColor == theSrcBits[anIdx - 1])
+		{
+			theDestColorIndices[anIdx] = theDestColorIndices[anIdx - 1];
+			continue;
+		}
 
 		int aLeftPos = 0;
 		int aRightPos = aColorTableSize-1;

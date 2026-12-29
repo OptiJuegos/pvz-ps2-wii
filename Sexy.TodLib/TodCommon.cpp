@@ -455,7 +455,7 @@ void TodDrawImageCelScaled(Graphics* g, Image* theImageStrip, int thePosX, int t
 	g->DrawImage(theImageStrip, aDestRect, aSrcRect);
 }
 
-static const int POOL_SIZE = 4096;
+static const int POOL_SIZE = 1024;	// characters times layers, in one call
 static RenderCommand gRenderCommandPool[POOL_SIZE];
 static RenderCommand* gRenderTail[256];
 static RenderCommand* gRenderHead[256];
@@ -1017,7 +1017,14 @@ void FixPixelsOnAlphaEdgeForBlending(Image* theImage)
 	{
 		for (int x = 0; x < theImage->mWidth; x++)
 		{
-			if ((*aBitsPtr & 0xFF000000UL) == 0)  // 如果像素的不透明度为 0
+			// Most transparent pixels are nowhere near an edge.
+			const int w = theImage->mWidth;
+			if ((*aBitsPtr & 0xFF000000UL) == 0 && x > 0 && y > 0 && x < w - 1 && y < theImage->mHeight - 1 &&
+				((aBitsPtr[-w - 1] | aBitsPtr[-w] | aBitsPtr[-w + 1] | aBitsPtr[w - 1] | aBitsPtr[w] | aBitsPtr[w + 1]) & 0xFF000000UL) == 0)
+			{
+				*aBitsPtr = 0;
+			}
+			else if ((*aBitsPtr & 0xFF000000UL) == 0)  // 如果像素的不透明度为 0
 			{
 				*aBitsPtr = AverageNearByPixels(aImage, aBitsPtr, x, y);  // 计算该点周围非透明像素的平均颜色
 			}
